@@ -101,6 +101,7 @@ class MediaWatcher:
             "duration": timeline.end_time.total_seconds() if timeline.end_time else 0,
             "updated": time.time(), "art": None,
         }
+        info["ad"] = _is_ad(info)
         if timeline.last_updated_time and info["playing"]:  # Windows only refreshes position now and then
             from datetime import datetime, timezone
             age = (datetime.now(timezone.utc) - timeline.last_updated_time).total_seconds()
@@ -111,23 +112,54 @@ class MediaWatcher:
             info["art"] = await _read_thumbnail(props.thumbnail)
         return info
 
-    def control(self, action: str) -> bool:
-        """play_pause / next / previous / stop through the player itself. False if it couldn't."""
+    def _call(self, job, default=None):
+        """Run a coroutine on the watcher's own thread and wait for it."""
         if not self._loop or not self._mgr:
-            return False
-        future = asyncio.run_coroutine_threadsafe(self._control(action), self._loop)
+            job.close()
+            return default
         try:
-            return bool(future.result(timeout=5))
-        except Exception:  # noqa: BLE001
-            return False
+            return asyncio.run_coroutine_threadsafe(job, self._loop).result(timeout=5)
+        except Exception:  # noqa: BLE001 - the player closed etc.
+            log.debug("media call failed", exc_info=True)
+            return default
 
-    async def _control(self, action):
-        session = self._mgr.get_current_session()
+    def _session(self, app: str = ""):
+        """The player called `app`, otherwise the one Windows considers current."""
+        if app:
+            return next((s for s in self._mgr.get_sessions() if app in (s.source_app_user_model_id or "").lower()), None)
+        return self._mgr.get_current_session()
+
+    def control(self, action: str, app: str = "") -> bool:
+        """play / pause / play_pause / next / previous / stop through the player itself. False if it couldn't."""
+        return bool(self._call(self._control(action, app), False))
+
+    async def _control(self, action, app=""):
+        session = self._session(app)
         if session is None:
             return False
-        calls = {"play_pause": session.try_toggle_play_pause_async, "next": session.try_skip_next_async,
+        calls = {"play": session.try_play_async, "pause": session.try_pause_async,
+                 "play_pause": session.try_toggle_play_pause_async, "next": session.try_skip_next_async,
                  "previous": session.try_skip_previous_async, "stop": session.try_stop_async}
         return await calls[action]()
+
+    def read(self, app: str = ""):
+        """What a player is playing this very moment ({title, artist, app, playing, ad}), or None."""
+        return self._call(self._peek(app))
+
+    async def _peek(self, app):
+        session = self._session(app)
+        props = await session.try_get_media_properties_async() if session else None
+        if not props or not (props.title or "").strip():
+            return None
+        info = {"title": props.title, "artist": props.artist or "", "app": app_name(session.source_app_user_model_id or ""),
+                "playing": int(session.get_playback_info().playback_status) == 4}
+        info["ad"] = _is_ad(info)
+        return info
+
+
+def _is_ad(info) -> bool:
+    """Spotify Free announces its advertisements as songs by "Spotify" or without an artist."""
+    return info["app"] == "Spotify" and info["artist"].strip().lower() in ("", "spotify", "advertisement")
 
 
 async def _read_thumbnail(ref):

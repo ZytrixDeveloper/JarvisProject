@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Publish Jarvis</title>
+<style>
+:root { --ink: #03090f; --panel: #071824; --cyan: #29d3ff; --ice: #e8f6fc; --text: #c6e2ee; --dim: #86a9ba; --line: rgba(41,211,255,.22); --red: #ff7b88; --green: #3dffa8; }
+* { box-sizing: border-box; } [hidden] { display: none !important; }
+body { margin: 0; height: 100vh; display: grid; grid-template-columns: 1fr 320px; background: radial-gradient(ellipse 70% 60% at 85% 20%, #0a2c42, var(--ink) 75%); color: var(--text); font: 16px/1.45 Bahnschrift, "Segoe UI", sans-serif; }
+main { padding: 30px 30px 24px; display: flex; flex-direction: column; gap: 18px; min-height: 0; } aside { padding: 30px 26px; border-left: 1px solid var(--line); overflow-y: auto; }
+h1 { margin: 0; color: var(--ice); font-size: 34px; line-height: 1.05; font-weight: 600; } h2 { margin: 0 0 14px; font-size: 17px; font-weight: 600; color: var(--ice); } p { margin: 0; color: var(--dim); }
+label { display: grid; gap: 7px; } input[type=text], textarea { width: 100%; padding: 11px 13px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--ice); font: inherit; } input[type=text] { width: 140px; font-size: 22px; }
+textarea { flex: 1; min-height: 120px; resize: none; line-height: 1.5; } .grow { flex: 1; display: flex; flex-direction: column; gap: 7px; min-height: 0; }
+.check { display: grid; grid-template-columns: 22px 1fr; gap: 10px; align-items: start; } .check input { width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--cyan); } .check small { display: block; color: var(--dim); font-size: 14px; }
+button { min-height: 54px; border: 0; border-radius: 12px; background: var(--cyan); color: #00131d; font: inherit; font-size: 19px; font-weight: 600; cursor: pointer; } button:hover { background: #8be9ff; } button:disabled { opacity: .45; cursor: default; background: var(--cyan); }
+:focus-visible { outline: 3px solid var(--cyan); outline-offset: 2px; }
+ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; } li { display: grid; grid-template-columns: 22px 1fr; gap: 10px; color: var(--dim); } li i { width: 16px; height: 16px; margin-top: 3px; border-radius: 50%; border: 2px solid rgba(134,169,186,.5); } li small { display: block; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+li.run { color: var(--ice); } li.run i { border-color: rgba(41,211,255,.25); border-top-color: var(--cyan); animation: t .9s linear infinite; } li.ok { color: var(--text); } li.ok i { background: var(--green); border-color: var(--green); } li.fail { color: var(--red); } li.fail i { background: var(--red); border-color: var(--red); } li.skip i { border-style: dashed; }
+#result { margin-top: 22px; padding: 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); } #result.bad { border-color: var(--red); } #result a { color: var(--cyan); cursor: pointer; text-decoration: underline; }
+@keyframes t { to { rotate: 360deg; } }
+</style></head><body>
+<main>
+  <div><h1>Publish an update</h1><p id="now">Looking at GitHub...</p></div>
+  <label>New version<input type="text" id="version" spellcheck="false"></label>
+  <div class="grow"><label for="notes">What's new? Users see this in the update window.</label><textarea id="notes" placeholder="- Jarvis can now ...&#10;- Fixed: ..."></textarea></div>
+  <label class="check"><input type="checkbox" id="required"><span>Everyone must update<small>Jarvis won't offer "Later". Use it for important fixes only.</small></span></label>
+  <button id="go" disabled>Publish update</button>
+</main>
+<aside><h2>Progress</h2><ol id="steps"></ol><div id="result" hidden></div></aside>
+<script>
+const $ = (id) => document.getElementById(id); let sure = 0, rehearse = false;
+function step(id, state, detail) { const li = $("s_" + id); li.className = state; li.querySelector("small").textContent = detail || ""; if (state === "run") li.scrollIntoView({ block: "nearest" }); }
+function finished(ok, url) {
+  const r = $("result"); r.hidden = false; r.className = ok ? "" : "bad"; r.textContent = ok ? (rehearse ? "Rehearsal passed. Nothing was published. " : "Published! ") : "Stopped. Nothing new is offered to users unless the last step had already started. Fix the red step, then try again.";
+  if (ok && url) { const a = document.createElement("a"); a.textContent = "See it on GitHub"; a.onclick = () => pywebview.api.open(url); r.append(a); }
+  for (const id of ["version", "notes", "required", "go"]) $(id).disabled = false; label();
+}
+const label = () => { sure = 0; $("go").textContent = rehearse ? "Rehearse the update" : "Publish update"; };
+$("go").onclick = () => {
+  if (!rehearse && !sure) { sure = 1; $("go").textContent = `Really send v${$("version").value.trim()} to everyone?`; setTimeout(() => sure === 1 && label(), 6000); return; }
+  sure = 2; for (const id of ["version", "notes", "required", "go"]) $(id).disabled = true;
+  $("go").textContent = "Working, please keep this window open"; $("result").hidden = true; document.querySelectorAll("#steps li").forEach((li) => { li.className = ""; li.querySelector("small").textContent = ""; });
+  pywebview.api.publish($("version").value, $("notes").value, $("required").checked);
+};
+addEventListener("pywebviewready", async () => {
+  const s = await pywebview.api.state(); rehearse = s.rehearse;
+  $("steps").replaceChildren(...s.steps.map(([id, text]) => { const li = document.createElement("li"); li.id = "s_" + id; li.append(document.createElement("i"), document.createElement("span")); li.lastChild.append(text, document.createElement("small")); return li; }));
+  $("now").textContent = s.problem || `Online: v${s.online}. On this PC: v${s.here}.`; $("version").value = s.next; $("notes").value = s.notes; $("go").disabled = !!s.problem; label();
+});
+</script></body></html>

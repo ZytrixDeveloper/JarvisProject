@@ -8,8 +8,7 @@ __pycache__/
 app/build/
 app/dist/
 dist/
-app/assets/wizard.bmp
-app/assets/wizard-small.bmp
+app/assets/setup/
 
 # Local / private
 .claude/
@@ -19,3 +18,5 @@ app/assets/wizard-small.bmp
 *secret*
 *api key*
 app/assets/version_info.txt
+.netlify/
+vendor/

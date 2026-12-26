@@ -1,5 +1,4 @@
 # Brain
-ollama>=0.5
 ddgs
 requests
 

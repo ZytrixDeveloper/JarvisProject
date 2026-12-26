@@ -210,6 +210,18 @@ body.muted .mic svg { stroke-dasharray: 2 3; }
   background: linear-gradient(180deg, transparent, rgba(41, 211, 255, .35), transparent);
   animation: scan 1.4s linear infinite;
 }
+.feed.screen img { object-fit: contain; }
+.feed.screen.live { border-color: #3dffa8; box-shadow: 0 0 18px rgba(61, 255, 168, .28); }
+.card:has(> .share-menu) { position: relative; }
+.share-menu {
+  position: absolute; z-index: 5; left: 14px; right: 14px; top: 46px; max-height: 210px; overflow-y: auto; padding: 6px;
+  border: 1px solid var(--cyan); border-radius: 10px; background: rgba(3, 14, 22, .97); box-shadow: 0 10px 30px rgba(0, 0, 0, .6);
+}
+.share-menu button {
+  display: block; width: 100%; padding: 7px 10px; border: 0; border-radius: 6px; background: none; color: var(--text, #d9f6ff);
+  font: inherit; font-size: 13px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+}
+.share-menu button:hover, .share-menu button:focus-visible { background: rgba(41, 211, 255, .16); outline: none; }
 .feed-kind { color: var(--muted); letter-spacing: .1em; font-family: var(--font); font-size: 11px; }
 .news-card { flex: 0 0 auto; }
 .news { list-style: none; margin: 0; padding: 0; max-height: 190px; overflow-y: auto; }

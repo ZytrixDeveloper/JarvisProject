@@ -1,16 +1,16 @@
 # J.A.R.V.I.S. — personal AI assistant for Windows
 
-A voice-controlled assistant inspired by Iron Man's Jarvis. Say **"Hey Jarvis"** and it opens apps, manages files, plays music, reads the news, looks at your screen or webcam and answers questions — powered by an AI model that runs **on your own PC** through [Ollama](https://ollama.com). Some extras use the internet: the neural voice (reply text goes to Microsoft's speech service), news, weather, web search, approximate location and the account login.
+A voice-controlled assistant inspired by Iron Man's Jarvis. Say **"Hey Jarvis"** and it opens apps, manages files, plays music, reads the news, looks at your screen or webcam and answers questions — powered by an AI model that runs **on your own PC**. The AI engine ([llama.cpp](https://github.com/ggml-org/llama.cpp)) is built in, so there is nothing else to install. Some extras use the internet: the neural voice (reply text goes to Microsoft's speech service), news, weather, web search, approximate location and the account login.
 
 - **Website:** https://zytrixdeveloper.github.io/JarvisProject/
 - **Download:** [latest Jarvis-Setup.exe](https://github.com/ZytrixDeveloper/JarvisProject/releases/latest)
 
-## Features (v0.2)
+## Features (v0.3)
 
 | | |
 |---|---|
 | Voice | "Hey Jarvis" wake word (openWakeWord), offline speech-to-text (faster-whisper), British neural voice (edge-tts, offline Windows voice fallback), push-to-talk `Ctrl+Alt+J` |
-| Brain | Qwen3-VL via Ollama with tool calling — `4b` (fast, default) or `8b` (quality) |
+| Brain | Qwen3.5 4B on a built-in engine, with strict tool choices. Uses NVIDIA, AMD or Intel graphics, or the processor |
 | PC control | open/close apps (works with any Windows language), windows list, websites, Google, YouTube, volume, media keys, brightness, lock/sleep/shutdown, timers, typing and shortcuts, files (find/open/read/write/move/delete to Recycle Bin), PowerShell |
 | Info | live news (Google News / BBC), web search (DuckDuckGo), weather (Open-Meteo / wttr.in), system status, clipboard |
 | Vision | "what's on my screen?", "what am I holding?" (webcam) |
@@ -35,7 +35,7 @@ app/                 desktop app (Python)
   assets/            icon + installer artwork generator
 installer/jarvis.iss Inno Setup script -> dist/Jarvis-Setup.exe
 website/             static site for GitHub Pages (landing, login, account, device link)
-build.ps1            builds Jarvis.exe + Jarvis-Setup.exe
+app/tools/           build.py, publish.py (one-click updates), get_ai.py (AI files), ui_preview.py
 ```
 
 ## Run from source
@@ -47,7 +47,7 @@ py -3.12 -m venv .venv
 .venv\Scripts\python jarvis.py
 ```
 
-Requires [Ollama](https://ollama.com/download). On first start Jarvis downloads its model (`qwen3-vl:4b-instruct`, ~3.3 GB), the speech model (~0.5 GB) and the wake-word model.
+`python tools\get_ai.py` fetches the AI engine and models into `vendor/ai` once (about 4 GB).
 
 ## Tests
 
@@ -60,36 +60,24 @@ cd app
 
 ## Build the installer
 
+Needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) and `vendor/ai` (see above).
+
 ```powershell
-winget install JRSoftware.InnoSetup
-powershell -ExecutionPolicy Bypass -File build.ps1
+cd app
+.venv\Scripts\python tools\build.py             # dist\Jarvis-Setup.exe: small, gets the AI models at the first start
+.venv\Scripts\python tools\build.py --complete  # dist\Jarvis-Setup-Complete.exe: everything inside, about 4 GB
 ```
 
-Output: `dist/Jarvis-Setup.exe`.
+## Publish an update
 
-## Antivirus & SmartScreen
+Double-click **`Publish Update.bat`**, write what's new and press the button. It runs the tests, builds the installer, starts the new Jarvis once, saves the code and publishes the release on GitHub. The website then offers the new version, and every installed Jarvis asks for the update (tick "Everyone must update" for important fixes). `Publish Update.bat --rehearse` does the same without publishing.
 
-Jarvis is unsigned for now, so Windows SmartScreen shows "unrecognised app" for new downloads and some
-antivirus products scan (and briefly lock) the new `Jarvis.exe` during install. What's in place:
+## Netlify website
 
-- The installer places `Jarvis.exe` itself with up to 90 s of retries and explains clearly if it's really blocked.
-- `Jarvis.exe` and `Jarvis-Setup.exe` carry publisher/product/version resources; every release asset has a SHA-256 digest on GitHub.
-- MIT-licensed open source, which qualifies for free code signing through the [SignPath Foundation](https://signpath.org/) - the real fix for SmartScreen.
-- False positives can be reported to [Microsoft](https://www.microsoft.com/wdsi/filesubmission), [Avast](https://www.avast.com/false-positive-file-form.php) and [360](https://www.360totalsecurity.com/en/suspicion/).
+`site/src` is the page, `site/build.py` turns it into `site/dist` together with two live demos made from the real `app/ui` pages (run it again after changing the HUD or the 3D Lab):
 
-## Ship an update
+```powershell
+app\.venv\Scripts\python site\build.py
+```
 
-1. Bump `APP_VERSION` in `app/jarvis_core/config.py` and write `installer/release-notes.md`.
-2. `powershell -ExecutionPolicy Bypass -File release.ps1` (builds and uploads a **draft** GitHub release).
-3. On GitHub, open the draft and click **Publish release** (leave "pre-release" unticked). Installed copies offer the update within 6 hours.
-
-## Website + accounts (Supabase)
-
-1. Run `website/supabase-setup.sql` in the Supabase SQL editor (creates the `devices` table with row-level security), then `website/supabase-stats.sql` (live "online now" counter and the world map; country level only).
-2. Authentication → URL Configuration: Site URL `https://zytrixdeveloper.github.io/JarvisProject/`, redirect URLs `https://zytrixdeveloper.github.io/JarvisProject/**` and `http://localhost:5500/**`.
-3. Google sign-in: create an OAuth client (Web application) in Google Cloud Console with redirect URI `https://cgiqqbibzmmqoquvyzlh.supabase.co/auth/v1/callback`, then paste its client ID and secret into Supabase → Authentication → Sign In / Providers → Google. The Google button appears on the site automatically once enabled (Apple works the same way).
-
-Only the **publishable** key is used in the app and website. Never commit the secret key.
-
----
-Fan-made project, not affiliated with Marvel.
+Then deploy the folder `site/dist` to the Netlify project `meet-jarvis`. The older site in `website/` (account, login, device link) stays on GitHub Pages.

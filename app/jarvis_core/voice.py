@@ -10,7 +10,8 @@ import time
 import numpy as np
 import sounddevice as sd
 
-from .config import MODELS_DIR
+from .config import BUNDLED_AI, MODELS_DIR
+from .languages import LANGUAGES, detect, settle, understand_yes_no, voices, windows_language
 
 log = logging.getLogger("jarvis.voice")
 
@@ -19,69 +20,18 @@ FRAME = 1280            # 80 ms, the chunk size openWakeWord expects
 END_SILENCE_FRAMES = 11  # ~0.9 s of quiet ends a command
 
 HALLUCINATIONS = {"", "you", "thank you", "thank you.", "thanks for watching!", "thanks for watching.", "bye.", "."}
-# Spoken yes/no per language ("en" always counts too). Checked together with the language you speak.
-YES_WORDS = {
-    "en": "yes yeah yep yup sure ok okay proceed confirm affirmative|go ahead|do it|please do",
-    "sk": "áno ano jasné jasne iste určite súhlasím potvrdzujem hej dobre môžeš|urob to|v poriadku",
-    "cs": "ano jo jasně jasne určitě souhlasím potvrzuji dobře můžeš|udělej to|v pořádku",
-    "de": "ja jawohl klar sicher gerne bestätigt|mach es|mach das|in ordnung",
-    "pl": "tak jasne pewnie oczywiście potwierdzam dobrze|zrób to",
-    "hu": "igen persze rendben mehet", "fr": "oui ouais bien sûr confirme|d'accord|vas-y",
-    "es": "sí si claro vale confirmo adelante|de acuerdo|hazlo", "it": "sì si certo confermo procedi|va bene|fallo",
-    "uk": "так добре звичайно підтверджую", "ru": "да конечно хорошо подтверждаю давай",
-    "pt": "sim claro confirmo pode", "nl": "ja zeker prima|doe maar",
-}
-NO_WORDS = {
-    "en": "no nope not don't dont cancel stop abort negative wait never|do not",
-    "sk": "nie zruš zrušiť stoj počkaj nechcem nerob", "cs": "ne zruš zrušit stop počkej nechci nedělej",
-    "de": "nein nicht abbrechen stopp warte", "pl": "nie anuluj stój czekaj", "hu": "nem mégse állj várj",
-    "fr": "non annule annuler arrête attends pas", "es": "cancela cancelar para espera", "it": "annulla ferma aspetta non",
-    "uk": "ні скасуй стоп зачекай не", "ru": "нет отмена стоп подожди не", "pt": "não nao cancela cancelar pare espera",
-    "nl": "nee niet annuleer stop wacht",
-}
-NO_MEANS_YES = {"sk", "cs", "pl"}  # "no" is a casual "well, yeah" there, so alone it proves nothing
-
-
-def _has(words: str, text: str) -> bool:
-    singles, *phrases = words.split("|")
-    return any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", text) for w in singles.split() + phrases)
-
-
-def understand_yes_no(text: str, lang: str = "en"):
-    """True, False, or None when it isn't clear. A "no" anywhere wins, to be on the safe side."""
-    text = text.lower().replace("\u2019", "'")
-    no_words = NO_WORDS["en"].split(" ", 1)[1] if lang in NO_MEANS_YES else NO_WORDS["en"]
-    if _has(no_words, text) or _has(NO_WORDS.get(lang, "cancel"), text):
-        return False
-    if _has(YES_WORDS["en"], text) or _has(YES_WORDS.get(lang, "yes"), text):
-        return True
-    return None
-
-
 VOICES = [
     ("en-GB-RyanNeural", "Ryan (British, Jarvis-like)"),
     ("en-GB-ThomasNeural", "Thomas (British)"),
+    ("en-GB-OliverNeural", "Oliver (British)"),
     ("en-GB-SoniaNeural", "Sonia (British, female)"),
+    ("en-US-AndrewNeural", "Andrew (American)"),
     ("en-US-GuyNeural", "Guy (American)"),
     ("en-US-AriaNeural", "Aria (American, female)"),
 ]
 
-# Native male voice per language, used when Jarvis hears you speak that language.
-VOICE_BY_LANG = {
-    "sk": "sk-SK-LukasNeural", "cs": "cs-CZ-AntoninNeural", "de": "de-DE-ConradNeural",
-    "pl": "pl-PL-MarekNeural", "hu": "hu-HU-TamasNeural", "fr": "fr-FR-HenriNeural",
-    "es": "es-ES-AlvaroNeural", "it": "it-IT-DiegoNeural", "pt": "pt-BR-AntonioNeural",
-    "nl": "nl-NL-MaartenNeural", "ru": "ru-RU-DmitryNeural", "uk": "uk-UA-OstapNeural",
-    "tr": "tr-TR-AhmetNeural", "ja": "ja-JP-KeitaNeural", "zh": "zh-CN-YunxiNeural",
-    "ko": "ko-KR-InJoonNeural", "ar": "ar-SA-HamedNeural", "hi": "hi-IN-MadhurNeural",
-    "sv": "sv-SE-MattiasNeural", "ro": "ro-RO-EmilNeural", "hr": "hr-HR-SreckoNeural",
-    "sl": "sl-SI-RokNeural", "sr": "sr-RS-NicholasNeural", "bg": "bg-BG-BorislavNeural",
-    "el": "el-GR-NestorasNeural", "fi": "fi-FI-HarriNeural", "da": "da-DK-JeppeNeural",
-    "no": "nb-NO-FinnNeural",
-}
-LANGUAGES = [("auto", "Automatic (the language you speak)"), ("en", "English"), ("sk", "Slovenčina"),
-             ("cs", "Čeština"), ("de", "Deutsch"), ("pl", "Polski"), ("hu", "Magyar"), ("fr", "Français"),
-             ("es", "Español"), ("it", "Italiano"), ("uk", "Українська"), ("ru", "Русский")]
+# The user can pick one of the 72 languages, or let Jarvis follow the language he hears.
+LANGUAGE_CHOICES = [("auto", "Automatic (the language you speak)")] + [(code, entry[0]) for code, entry in LANGUAGES.items()]
 
 
 def _rms(frame: np.ndarray) -> float:
@@ -89,8 +39,13 @@ def _rms(frame: np.ndarray) -> float:
 
 
 def clean_for_speech(text: str) -> str:
-    text = re.sub(r"https?://\S+", "the link", text)
-    text = re.sub(r"[*_#`>|]+", "", text)
+    text = re.sub(r"https?://(?:www\.)?([\w-]+(?:\.[\w-]+)+)\S*", r"\1", text)      # only the site's name
+    text = re.sub(r"\b[A-Za-z]:[\\/](?:[^\\/:*?\"<>|\n]+[\\/])*([^\\/:*?\"<>|\n]+)", r"\1", text)  # only the file's name
+    text = re.sub(r"\b(?:[A-Z]\.){2,}(?=\s|$|[,!?])", lambda m: m.group().replace(".", "").capitalize() if len(m.group()) > 8
+                  else m.group().replace(".", ""), text)                               # J.A.R.V.I.S. -> Jarvis
+    text = re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]+", "", text)  # emojis would be read out by name
+    text = re.sub(r"[*_#`>|\[\]{}\"“”„]+", "", text)
+    text = re.sub(r"\s+[–—-]\s+", ", ", text)                                          # a dash is a short pause
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -107,6 +62,7 @@ class Voice:
         self._wake = None
         self._stt = None
         self._noise = 250.0
+        self._silent_voices = set()  # didn't answer today: use the next one of that language
         self._trigger = threading.Event()
         self._busy = threading.Event()
         self._speaking = threading.Event()
@@ -130,8 +86,10 @@ class Voice:
     def load_wake_word(self):
         import openwakeword.utils as owu
         from openwakeword.model import Model
-        folder = MODELS_DIR / "wakeword"
-        folder.mkdir(parents=True, exist_ok=True)
+        folder = BUNDLED_AI / "wakeword"
+        if not folder.is_dir():
+            folder = MODELS_DIR / "wakeword"
+            folder.mkdir(parents=True, exist_ok=True)
 
         def find(pattern):
             return next(iter(sorted(folder.glob(pattern))), None)
@@ -145,7 +103,9 @@ class Voice:
 
     def load_speech_to_text(self):
         from faster_whisper import WhisperModel
-        self._stt = WhisperModel(self.settings["whisper_model"], device="cpu", compute_type="int8",
+        name = self.settings["whisper_model"]
+        bundled = BUNDLED_AI / f"whisper-{name}"
+        self._stt = WhisperModel(str(bundled) if (bundled / "model.bin").is_file() else name, device="cpu", compute_type="int8",
                                  download_root=str(MODELS_DIR / "whisper"),
                                  cpu_threads=max(2, (os.cpu_count() or 4) // 2))
         self.stt_ready = True
@@ -354,11 +314,18 @@ class Voice:
             initial_prompt="Jarvis.")
         text = " ".join(s.text.strip() for s in segments).strip()
         if info.language and (info.language_probability or 0) > 0.5:
-            self.last_lang = info.language
+            self.last_lang = settle(info.language, text, windows_language())
         return text
 
     def current_voice(self, lang: str = "") -> str:
-        return VOICE_BY_LANG.get(lang or self.reply_lang(), self.settings["voice"])
+        lang = lang or self.reply_lang()
+        return self.settings["voice"] if lang == "en" else voices(lang)[0]
+
+    def voice_for(self, sentence: str) -> str:
+        """The voice for a sentence he is about to say. Usually the user's language, but "how do you say
+        good morning in Japanese?" needs a Japanese one."""
+        own_words = re.sub(r"(?<!\w)'[^']+'(?!\w)", " ", sentence)  # an English song title doesn't make it an English sentence
+        return self.current_voice(detect(own_words, self.reply_lang()))
 
     def stream(self) -> "SpeechStream":
         """Speak sentences as they arrive: the next sentence is synthesised while one plays."""
@@ -396,10 +363,7 @@ class Voice:
                 if pcm is not None:
                     self.emit("speak", {"env": _envelope(pcm, rate), "dur": round(len(pcm) / rate, 2)})
                     sd.play(pcm, rate)
-                    end = time.time() + len(pcm) / rate + 0.5
-                    while time.time() < end and not self._stop_speech.is_set():
-                        time.sleep(0.05)
-                    sd.stop()
+                    self._wait_for_sound(len(pcm) / rate)
                 else:
                     self.emit("speak", {"env": [], "dur": round(len(text) / 14, 2)})
                     self._windows_voice(text)
@@ -413,24 +377,44 @@ class Voice:
                     self._wake.reset()
                 self._speaking.clear()
 
+    def _wait_for_sound(self, seconds):
+        """Until the sound has really been played, so the next sentence follows without a gap."""
+        end = time.time() + seconds + 1
+        while time.time() < end and sd.get_stream().active and not self._stop_speech.is_set():
+            time.sleep(0.02)
+        sd.stop()
+
     def _neural_voice(self, text: str, voice: str = ""):
         import edge_tts
         import miniaudio
 
-        async def fetch():
-            comm = edge_tts.Communicate(text, voice or self.current_voice(), rate=self.settings["voice_rate"])
+        async def fetch(name):
+            comm = edge_tts.Communicate(text, name, rate=self.settings["voice_rate"])
             data = bytearray()
             async for chunk in comm.stream():
                 if chunk["type"] == "audio":
                     data.extend(chunk["data"])
             return bytes(data)
 
-        mp3 = asyncio.run(fetch())
-        if not mp3:
-            raise RuntimeError("edge-tts returned no audio")
+        voice = voice or self.current_voice()
+        lang = next((code for code in LANGUAGES if voice in voices(code)), "en")
+        names = [v for v in dict.fromkeys([voice, *voices(lang)]) if v not in self._silent_voices] or [voice]
+        mp3 = b""
+        for name in (names[0], *names):  # now and then the service answers with silence: try again, then another voice
+            try:
+                mp3 = asyncio.run(fetch(name))
+            except edge_tts.exceptions.NoAudioReceived:
+                mp3 = b""
+            if mp3:
+                break
+        else:
+            raise RuntimeError(f"no voice answered for {lang}")
+        if name != names[0]:
+            log.info("voice %s is silent, using %s", names[0], name)
+            self._silent_voices.add(names[0])
         decoded = miniaudio.decode(mp3, output_format=miniaudio.SampleFormat.SIGNED16,
                                    nchannels=1, sample_rate=24000)
-        return np.frombuffer(decoded.samples, dtype=np.int16), 24000
+        return _trim_silence(np.frombuffer(decoded.samples, dtype=np.int16), 24000), 24000
 
     def _windows_voice(self, text: str):
         import comtypes
@@ -454,7 +438,6 @@ class SpeechStream:
 
     def __init__(self, voice: Voice):
         self.v = voice
-        self.voice_name = voice.current_voice()
         self.texts = queue.Queue()
         self.audio = queue.Queue(maxsize=4)
         threading.Thread(target=self._synthesise, daemon=True).start()
@@ -472,7 +455,7 @@ class SpeechStream:
             if self.v._stop_speech.is_set():
                 continue
             try:
-                self.audio.put((text, self.v._neural_voice(text, self.voice_name)))
+                self.audio.put((text, self.v._neural_voice(text, self.v.voice_for(text))))
             except Exception:  # noqa: BLE001 - offline -> Windows voice
                 log.warning("edge-tts failed, using Windows voice", exc_info=True)
                 self.audio.put((text, None))
@@ -496,10 +479,7 @@ class SpeechStream:
                         samples, rate = pcm
                         v.emit("speak", {"env": _envelope(samples, rate), "dur": round(len(samples) / rate, 2)})
                         sd.play(samples, rate)
-                        end = time.time() + len(samples) / rate + 0.3
-                        while time.time() < end and not v._stop_speech.is_set():
-                            time.sleep(0.03)
-                        sd.stop()
+                        v._wait_for_sound(len(samples) / rate)
                 except Exception:  # noqa: BLE001 - no speakers: skip the sound, keep going
                     log.warning("couldn't play speech", exc_info=True)
                 finally:
@@ -509,6 +489,14 @@ class SpeechStream:
         v._drain()
         if v._wake is not None:
             v._wake.reset()
+
+
+def _trim_silence(pcm: np.ndarray, rate: int, keep_s: float = 0.16) -> np.ndarray:
+    """The voices come with up to a second of silence at the end, which made him pause oddly between sentences."""
+    loud = np.flatnonzero(np.abs(pcm.astype(np.int32)) > 250)
+    if not len(loud):
+        return pcm
+    return pcm[max(0, loud[0] - int(rate * 0.04)):loud[-1] + int(rate * keep_s)]
 
 
 def _envelope(pcm: np.ndarray, rate: int, step_s: float = 0.05) -> list:

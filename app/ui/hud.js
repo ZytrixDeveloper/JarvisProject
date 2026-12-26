@@ -6,6 +6,7 @@
   let accountRequired = false;
   let muted = false;
   let settings = {};
+  let mustUpdate = false;  // the publisher marked this update as necessary
   let laterVersion = "";  // the update the user already said "later" to
 
   const STATE_LABEL = {
@@ -20,7 +21,7 @@
     set_timer: "Timer", type_text: "Type text", press_keys: "Keys", find_files: "Find files",
     open_path: "Open", read_file: "Read file", write_file: "Write file", create_folder: "New folder",
     move_file: "Move", delete_file: "Delete", run_command: "Command",
-    look_at_screen: "Screen scan", look_through_camera: "Camera scan", take_screenshot: "Screenshot",
+    look_at_screen: "Screen scan", share_screen: "Screen share", play_spotify: "Spotify", look_through_camera: "Camera scan", take_screenshot: "Screenshot",
     get_news: "News Hub", read_clipboard: "Clipboard", remember: "Memory", forget: "Memory",
     set_reminder: "Reminder", design_3d: "3D Lab", list_reminders: "Reminders", cancel_reminder: "Reminders", build_project: "Code builder",
     now_playing: "Now playing", call_status: "Calls",
@@ -246,6 +247,21 @@
       image.src = `data:image/jpeg;base64,${img}`;
       $("feedKind").textContent = "LIVE";
     },
+    screen_frame({ img, name, ended }) {
+      const feed = $("feed");
+      if (!img) {
+        if (sharing) showSharing(false);
+        if (ended) toast(ended);
+        return;
+      }
+      if (liveCam) { liveCam = false; $("btnLiveCam").classList.remove("on"); }
+      if (!sharing) showSharing(true);
+      let image = feed.querySelector("img.screen");
+      if (!image) { feed.replaceChildren(image = new Image()); image.className = "screen"; }
+      image.src = `data:image/jpeg;base64,${img}`;
+      image.title = name;
+      $("feedKind").textContent = "LIVE";
+    },
     speak({ env }) { R.speech = { env, start: performance.now() }; },
     speak_end() { R.speech = null; },
     notice({ text }) { toast(text); },
@@ -302,13 +318,16 @@
       $("disk").textContent = `${s.disk}% used`;
       $("uptime").textContent = s.uptime;
     },
-    update({ version, current, notes }) {
+    update({ version, current, notes, required }) {
+      mustUpdate = !!required;
+      $("updTag").textContent = required ? "Update required" : "Update available";
+      $("btnUpdLater").hidden = !!required;
       $("updVersion").textContent = version;
       $("updCurrent").textContent = current;
       $("updNotes").textContent = notes || "Improvements and fixes.";
       $("updateChip").hidden = false;
       $("updateOverlay").dataset.version = version;
-      if (version !== laterVersion) $("updateOverlay").hidden = false;  // checked every 6 h: ask only once
+      if (required || version !== laterVersion) $("updateOverlay").hidden = false;  // checked every 6 h: ask only once
     },
     update_progress({ pct, installing, error }) {
       $("updBarWrap").hidden = false;
@@ -426,14 +445,48 @@
     $("npBar").style.width = `${Math.min(100, (pos / np.duration) * 100)}%`;
   }, 500);
 
+  const NO_SCANS = 'No scans yet. Ask "what\'s on my screen?"';
+  let sharing = false;  // the live screen share; it can also be started and stopped by voice
+  function showSharing(on) {
+    sharing = on;
+    $("btnShare").textContent = on ? "stop sharing" : "share screen";
+    $("btnShare").classList.toggle("on", on);
+    $("feed").classList.toggle("screen", on);
+    $("feed").classList.toggle("live", on || liveCam);
+    if (!on && !liveCam) {
+      $("feedKind").textContent = "";
+      $("feed").replaceChildren(el("span", "", NO_SCANS));
+    }
+  }
+
+  async function openShareMenu() {
+    const menu = $("shareMenu");
+    if (sharing) { api.share_screen(""); return; }
+    if (!menu.hidden) { menu.hidden = true; return; }
+    const targets = (await api.share_targets()) || [];
+    menu.replaceChildren(...targets.map((t) => {
+      const b = el("button", "", t.name);
+      b.title = t.name;
+      b.addEventListener("click", async () => {
+        menu.hidden = true;
+        const problem = await api.share_screen(t.id);
+        if (problem) toast(problem);
+      });
+      return b;
+    }));
+    menu.hidden = false;
+    menu.querySelector("button")?.focus();
+  }
+
   let liveCam = false;
   function setLiveCam(on) {
     liveCam = on;
+    if (on && sharing) showSharing(false);
     $("btnLiveCam").classList.toggle("on", on);
     $("feed").classList.toggle("live", on);
     if (!on) {
       $("feedKind").textContent = "";
-      $("feed").replaceChildren(el("span", "", 'No scans yet. Ask "what\'s on my screen?"'));
+      $("feed").replaceChildren(el("span", "", NO_SCANS));
     }
     api?.camera_live(on);
   }
@@ -493,6 +546,8 @@
     $("btnMic").addEventListener("contextmenu", (e) => { e.preventDefault(); api?.set_mic(muted); });
     $("btnCheckUpdates").addEventListener("click", () => { laterVersion = ""; api?.check_updates(); toast("Checking for updates..."); });
     $("btnLiveCam").addEventListener("click", () => setLiveCam(!liveCam));
+    $("btnShare").addEventListener("click", openShareMenu);
+    document.addEventListener("click", (e) => { if (!e.target.closest("#shareMenu, #btnShare")) $("shareMenu").hidden = true; });
     document.querySelectorAll("[data-media]").forEach((b) => b.addEventListener("click", () => api?.media(b.dataset.media)));
     $("btnLab").addEventListener("click", () => { api?.open_lab(); openSettings(false); });
     $("btnUninstall").addEventListener("click", () => { openSettings(false); $("unStatus").textContent = ""; $("uninstallOverlay").hidden = false; });
@@ -500,7 +555,7 @@
     $("btnUnYes").addEventListener("click", async () => {
       $("btnUnYes").disabled = true;
       $("unStatus").textContent = "Uninstalling... Jarvis will close.";
-      const res = await api.uninstall($("unModels").checked);
+      const res = await api.uninstall();
       if (res !== "ok") { $("unStatus").textContent = res; $("btnUnYes").disabled = false; }
     });
     $("btnNewChat").addEventListener("click", () => { 
@@ -532,7 +587,8 @@
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         openSettings(false);
-        $("updateOverlay").hidden = $("uninstallOverlay").hidden = true;
+        $("uninstallOverlay").hidden = true;
+        if (!mustUpdate) $("updateOverlay").hidden = true;
         api?.stop_speaking();
       }
     });

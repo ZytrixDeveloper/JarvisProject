@@ -118,7 +118,8 @@
       <ul class="news" id="news"><li class="empty">Loading headlines...</li></ul>
     </section>
     <section class="card">
-      <h3>Visual feed <span><span class="feed-kind" id="feedKind"></span> <button class="mini glow" id="btnLiveCam" title="Live camera view">live cam</button></span></h3>
+      <h3>Visual feed <span><span class="feed-kind" id="feedKind"></span> <button class="mini glow" id="btnShare" title="Let Jarvis see your screen or one window live. The picture stays on this PC.">share screen</button> <button class="mini glow" id="btnLiveCam" title="Live camera view">live cam</button></span></h3>
+      <div class="share-menu" id="shareMenu" hidden></div>
       <div class="feed" id="feed"><span>No scans yet. Ask "what's on my screen?"</span></div>
     </section>
   </aside>
@@ -140,7 +141,7 @@
 <div class="overlay" id="updateOverlay" hidden>
   <div class="modal">
     <div class="login-ring"></div>
-    <div class="modal-tag">Update available</div>
+    <div class="modal-tag" id="updTag">Update available</div>
     <h2>Jarvis v<span id="updVersion"></span></h2>
     <p class="note" style="margin-top:6px">You have v<span id="updCurrent"></span></p>
     <pre class="modal-text update-notes" id="updNotes"></pre>
@@ -157,8 +158,7 @@
   <div class="modal warn">
     <div class="modal-tag">Uninstall Jarvis</div>
     <h2>Are you sure?</h2>
-    <p class="modal-text">This removes Jarvis completely: the app, settings, memory, speech models and this PC's link to your account. Your screenshots and 3D designs stay in your folders.</p>
-    <label class="check-row"><input type="checkbox" id="unModels"> Also delete the AI models from Ollama (3-10 GB)</label>
+    <p class="modal-text">This removes Jarvis completely: the app, settings, memory, all AI models and this PC's link to your account. Your screenshots and 3D designs stay in your folders.</p>
     <div class="actions">
       <button id="btnUnNo">Cancel</button>
       <button id="btnUnYes" class="primary">Yes, uninstall</button>
@@ -203,10 +203,6 @@
     <label class="toggle"><input type="checkbox" name="start_with_windows"><span>Start with Windows</span></label>
     <details>
       <summary>Advanced</summary>
-      <label>AI model<select name="model">
-        <option value="qwen3-vl:4b-instruct">Fast: qwen3-vl 4B (3.3 GB, works while gaming)</option>
-        <option value="qwen3-vl:8b-instruct">Quality: qwen3-vl 8B (6.2 GB, needs a free GPU)</option>
-      </select></label>
       <label>Speech model<select name="whisper_model">
         <option value="base">Fastest: base</option>
         <option value="small">Balanced: small (recommended)</option>
@@ -215,7 +211,7 @@
         <option value="small.en">English only, balanced: small.en</option>
         <option value="medium.en">English only, most accurate: medium.en</option>
       </select></label>
-      <p class="note">A new AI model is downloaded right away. A new speech model is used after restarting Jarvis.</p>
+      <p class="note">A new speech model is used after restarting Jarvis.</p>
     </details>
     <div class="drawer-actions">
       <button type="submit" class="primary">Save</button>

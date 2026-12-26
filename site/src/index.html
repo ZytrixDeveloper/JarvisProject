@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hey Jarvis: a voice assistant that runs on your own PC</title>
+<meta name="description" content="Jarvis is a free voice assistant for Windows. It controls your PC, looks at your screen, designs 3D models and answers in your language, with an AI that runs on your own computer.">
+<meta property="og:title" content="Hey Jarvis">
+<meta property="og:description" content="A free voice assistant for Windows with an AI that runs on your own PC. Try the live demo.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://meet-jarvis.netlify.app/">
+<meta property="og:image" content="https://meet-jarvis.netlify.app/assets/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#03090f">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Saira:wdth,wght@50..125,300..800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports": {"three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+</head>
+<body>
+<a class="skip" href="#talk">Skip to the demo</a>
+<header class="top" id="top">
+  <a class="logo" href="#hero" aria-label="Jarvis, back to the top"><i></i>Jarvis</a>
+  <nav aria-label="Main"><a href="#talk">Demo</a><a href="#lab">3D Lab</a><a href="#ask">Commands</a><a href="#privacy">Privacy</a></nav>
+  <a class="btn small" href="#get">Download</a>
+</header>
+
+<main>
+<section class="anatomy" id="hero" aria-label="What Jarvis is made of">
+  <div class="stage">
+    <div class="halo" aria-hidden="true"></div>
+    <img class="still" src="assets/reactor.png" alt="" width="680" height="680">
+    <canvas id="reactor" aria-hidden="true"></canvas>
+    <div class="intro">
+      <h1><span>Hey</span> <span>Jarvis</span></h1>
+      <p>A voice assistant for Windows that works your PC, sees your screen and thinks on your own hardware. Free.</p>
+      <div class="cta"><a class="btn" data-download href="https://github.com/ZytrixDeveloper/JarvisProject/releases/latest/download/Jarvis-Setup.exe">Download for Windows</a><a class="btn ghost" href="#talk">Talk to the demo</a></div>
+      <p class="fine" data-release>Windows 10 and 11, 64-bit</p>
+    </div>
+    <ol class="layers">
+      <li><b>Ears</b><h2>He wakes up when you say his name.</h2><p>A tiny network listens for "Hey Jarvis" and nothing else. Two claps or Ctrl+Alt+J work too. Your words become text on your own processor.</p></li>
+      <li><b>Eyes</b><h2>He can look at what you're looking at.</h2><p>Ask about an error, a chart or the thing in your hand. He takes one look at the screen or webcam, only when you ask. Or share a window with him live and keep asking until you stop it.</p></li>
+      <li><b>Brain</b><h2>He thinks on your graphics card.</h2><p>His AI is built in and runs on your PC, with NVIDIA, AMD or Intel graphics. No other program, no subscription, no usage limits.</p></li>
+      <li><b>Hands</b><h2>He doesn't just answer. He does it.</h2><p>40 tools: apps, windows, files, Spotify, volume, typing, reminders, web search, code and 3D design. Anything risky needs your yes.</p></li>
+      <li><b>Voice</b><h2>He answers in your language.</h2><p>Speak English, Slovak, German, Japanese or almost 70 others. He replies in the same one, with a native voice.</p></li>
+    </ol>
+    <div class="meter" aria-hidden="true"><i></i></div>
+  </div>
+</section>
+
+<section class="talk" id="talk">
+  <div class="wrap">
+    <div class="head"><h2 class="wide">Say something to him</h2><p>This is the app's real screen, running here with sample data. Pick a line, or type your own at the bottom of the screen.</p></div>
+    <div class="says" role="group" aria-label="Things to say">
+      <button data-say="What's on my screen?">What's on my screen?</button>
+      <button data-say="Play some lo-fi">Play some lo-fi</button>
+      <button data-say="Delete my holiday photos">Delete my holiday photos</button>
+      <button data-say="Aké je počasie?" lang="sk">Aké je počasie?</button>
+      <button data-say="Design me a drone">Design me a drone</button>
+      <button class="sound" id="sound" aria-pressed="false">Voice off</button>
+    </div>
+    <div class="screen" id="hud" data-src="demo/hud.html" data-title="Live demo of the Jarvis screen"><div class="boot">Starting Jarvis</div></div>
+  </div>
+</section>
+
+<section class="lab" id="lab">
+  <div class="wrap">
+    <div class="head"><h2 class="wide">Describe it. Turn it. Build it.</h2><p>Say what you want and the 3D Lab models it, with a build plan you can play. The real one is running below: drag the model, move the sliders, or type "blue SUV with a spoiler".</p></div>
+    <div class="picks" role="group" aria-label="Pick a model">
+      <button data-lab="car">Car</button><button data-lab="drone">Drone</button><button data-lab="castle">Castle</button><button data-lab="rocket">Rocket</button><button data-lab="robot">Robot</button><button data-lab="desk">Gaming desk</button><button data-lab="spaceship">Spaceship</button><button data-lab="house">House</button>
+    </div>
+    <div class="screen big" id="labframe" data-src="demo/lab.html?model=car" data-title="Live 3D Lab"><div class="boot">Opening the 3D Lab</div></div>
+    <ul class="facts"><li>Export to <b>Blender</b> and <b>Roblox Studio</b> as GLB</li><li>Ready to <b>3D print</b> as STL</li><li>13 adjustable models that work <b>without the AI</b></li></ul>
+  </div>
+</section>
+
+<section class="ask" id="ask">
+  <div class="wrap">
+    <h2 class="quiet">Things people ask him</h2>
+    <ul class="lines">
+      <li data-a="Closes the app. It won't touch your browser tab, and never an app you protect.">Close Discord</li>
+      <li data-a="Reads your screen once and explains it in two sentences.">What does this error mean?</li>
+      <li data-a="Finds it on the Desktop, in Documents and Downloads, then opens it.">Find my CV</li>
+      <li data-a="Speaks up at 18:30, even if you restarted the PC in between.">Remind me at 18:30 to call mum</li>
+      <li data-a="Opens the News Hub with live channels and headlines by topic.">Put on Sky News</li>
+      <li data-a="Writes every file, checks none is missing, and opens it in your browser.">Build me a website for my club</li>
+      <li data-a="Remembers it for next time. Say &quot;forget my team&quot; and it's gone.">My favourite team is Slovan</li>
+      <li data-a="Asks first. Say yes or press the button, otherwise nothing happens.">Shut down the PC</li>
+    </ul>
+  </div>
+</section>
+
+<section class="paper" id="privacy">
+  <div class="wrap">
+    <div class="head"><h2 class="wide">What stays home, what goes out</h2><p>The thinking happens on your PC. Some extras need the internet, so here is the full list.</p></div>
+    <div class="split">
+      <div class="home"><h3>Stays on your PC</h3><ul><li>The AI that reads your requests</li><li>Pictures of your screen and webcam</li><li>The wake word and speech recognition</li><li>What he remembers about you</li><li>Your files, reminders and 3D designs</li></ul></div>
+      <svg class="wall" viewBox="0 0 80 400" aria-hidden="true"><path d="M40 0V400"/><path class="pulse" d="M0 90H80M0 170H80M0 250H80M0 330H80"/></svg>
+      <div class="out"><h3>Uses the internet</h3><ul><li>The natural voice: his reply text goes to Microsoft's speech service</li><li>Web search, news, weather and YouTube, when you ask</li><li>Your rough location, for the weather and time zone</li><li>Your account: email, PC name, app version, country and a position rounded to about 100 km</li><li>Checking for updates</li></ul></div>
+    </div>
+  </div>
+</section>
+
+<section class="get" id="get">
+  <div class="wrap">
+    <div class="shots"><img src="assets/installer.png" alt="The Jarvis installer with a glowing arc reactor and the words: At your service" width="815" height="622" loading="lazy"></div>
+    <div class="how">
+      <h2 class="wide">Bring him home</h2>
+      <ol>
+        <li><b>Run the installer.</b> Windows may warn you, because the app isn't code-signed yet. Choose <i>More info</i>, then <i>Run anyway</i>.</li>
+        <li data-before="0.3.0" hidden><b>Get Ollama.</b> This version still needs it to run the AI. It's free. <a href="https://ollama.com/download">Download Ollama</a></li>
+        <li><b>Sign in once</b> with your browser. At the first start he fetches his AI, about 4 GB, only once.</li>
+        <li><b>Say "Hey Jarvis".</b></li>
+      </ol>
+      <div class="cta"><a class="btn" data-download href="https://github.com/ZytrixDeveloper/JarvisProject/releases/latest/download/Jarvis-Setup.exe">Download for Windows</a><a class="btn ghost" href="https://github.com/ZytrixDeveloper/JarvisProject">Source on GitHub</a></div>
+      <p class="fine" data-release>Windows 10 and 11, 64-bit</p>
+      <dl><div><dt>Memory</dt><dd>16 GB recommended</dd></div><div><dt>Graphics</dt><dd>6 GB or more recommended</dd></div><div><dt>Free space</dt><dd>About 10 GB</dd></div><div><dt>Also</dt><dd>A microphone</dd></div></dl>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p class="bye" aria-hidden="true">At your service</p>
+    <div class="foot"><p>Made by ZytrixDeveloper. Open source under the MIT licence. A fan project, not connected to Marvel or Disney.</p>
+    <nav aria-label="Footer"><a href="https://zytrixdeveloper.github.io/JarvisProject/login.html">Your account</a><a href="https://github.com/ZytrixDeveloper/JarvisProject/releases">All versions</a><a href="https://github.com/ZytrixDeveloper/JarvisProject/issues">Report a problem</a></nav></div>
+  </div>
+</footer>
+<script>window.SITE_VERSION = "{{VERSION}}";</script>
+<script src="main.js" defer></script>
+<script type="module" src="reactor.js"></script>
+</body>
+</html>

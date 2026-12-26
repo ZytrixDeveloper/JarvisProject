@@ -1,0 +1,16 @@
+/* Small screens: the app itself is never this narrow, the website demo is. */
+@media (max-width: 700px) {
+  .titlebar { padding: 0 6px 0 12px; gap: 8px; }
+  .titlebar .brand-ver, .titlebar #btnMin, .titlebar #btnMax, .titlebar #btnClose { display: none; }
+  .status-chip { white-space: nowrap; letter-spacing: .08em !important; padding: 4px 10px !important; }
+  .brand-name { font-size: 13px; letter-spacing: .2em; }
+  .layout { grid-template-columns: 1fr !important; padding: 10px; }
+  .col.left, .col.right { display: none !important; }
+  .reactor-wrap { width: min(72%, 300px); }
+  .line.jarvis { font-size: 18px; }
+  .hints { display: none; }
+  .drawer { width: 100%; }
+  .title, #cube, #left, #right, header .set, header .menu, #max { display: none !important; }
+  footer { width: calc(100% - 20px) !important; min-width: 0 !important; bottom: 10px !important; }
+  footer input { font-size: 16px !important; padding: 0 8px !important; }
+}

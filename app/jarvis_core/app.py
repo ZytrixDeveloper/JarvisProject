@@ -15,7 +15,7 @@ import winreg
 import webview
 
 from . import tools as tools_mod
-from . import designer, live, updater
+from . import designer, live, screen, updater
 from .live import MediaWatcher
 from .account import Account
 from .brain import Brain, SentenceSplitter, clean_reply
@@ -24,7 +24,8 @@ from ctypes import wintypes
 
 from .overlay import Overlay, active_work_area, fullscreen_app_active
 from .tools import Toolbox
-from .voice import LANGUAGES, VOICES, Voice
+from .languages import typed, windows_language
+from .voice import LANGUAGE_CHOICES, VOICES, Voice
 
 log = logging.getLogger("jarvis.app")
 user32 = ctypes.windll.user32
@@ -44,6 +45,7 @@ TOOL_CAPTIONS = {
     "read_file": "Reading {path}", "write_file": "Writing {path}", "create_folder": "Creating folder {path}",
     "move_file": "Moving {source}", "delete_file": "Moving {path} to the Recycle Bin",
     "run_command": "Running a command", "look_at_screen": "Analysing your screen",
+    "share_screen": "Screen sharing: {action}", "play_spotify": "Playing {query} in Spotify",
     "look_through_camera": "Scanning through the camera", "take_screenshot": "Taking a screenshot",
     "design_3d": "Designing {project} in the 3D Lab",
     "list_reminders": "Checking your reminders", "cancel_reminder": "Cancelling a reminder", "build_project": "Building {request}",
@@ -83,8 +85,8 @@ class LabApi:
             design = self._app.brain.design(str(prompt), current)
         except Exception as e:  # noqa: BLE001 - shown in the Lab window
             log.exception("design failed")
-            offline = not self._app.brain.ollama_running()
-            return {"error": "The AI (Ollama) isn't running. The ready-made models still work."
+            offline = not self._app.brain.engine.running()
+            return {"error": "The AI isn't running right now. The ready-made models still work."
                     if offline else f"That didn't work: {str(e)[:120]}. Try describing it differently."}
         self._app.lab_design = design
         return design
@@ -156,7 +158,7 @@ class Api:
         # Show what Windows really does, not what was asked for (antivirus programs can block it).
         a.settings.update({"start_with_windows": autostart_enabled()})
         return {"version": APP_VERSION, "micOn": a.voice.mic_on, "user": a.account.user, "accountConfigured": a.account.configured,
-                "settings": a.settings.public(), "voices": VOICES, "languages": LANGUAGES,
+                "settings": a.settings.public(), "voices": VOICES, "languages": LANGUAGE_CHOICES,
                 "hotkey": a.settings["hotkey"], "installed": FROZEN}
 
     def send_text(self, text):
@@ -216,13 +218,26 @@ class Api:
 
     def camera_live(self, on):
         cam = self._app.toolbox.camera
+        if on:
+            self._app.toolbox.share.stop()
         cam.start() if on else cam.stop()
+
+    def share_targets(self):
+        return self._app.toolbox.share_targets()
+
+    def share_screen(self, target):
+        """target = an id from share_targets, or "" to stop. Returns an error text or ""."""
+        try:
+            self._app.toolbox.start_share(target) if target else self._app.toolbox.share.stop()
+        except (tools_mod.ToolError, ValueError, IndexError) as e:
+            return str(e)
+        return ""
 
     def open_lab(self):
         self._app.open_lab(self._app.lab_design)
 
-    def uninstall(self, remove_models):
-        return self._app.uninstall(bool(remove_models))
+    def uninstall(self):
+        return self._app.uninstall()
 
     def install_update(self):
         threading.Thread(target=self._app.install_update, daemon=True).start()
@@ -258,6 +273,7 @@ class JarvisApp:
         self.ui_ready = threading.Event()
         self._busy = threading.Lock()
         self._confirm = None
+        self._hud_hidden, self._hud_lock = 0, threading.Lock()
         self.toolbox = Toolbox(self.settings, self)
         self.brain = Brain(self.settings, self.toolbox, self.emit)
         self.background = False  # --background: start hidden in the tray (used by "start with Windows")
@@ -375,6 +391,8 @@ class JarvisApp:
         stream = None
         try:
             self.voice.busy(True)
+            if source == "text":  # what he hears is recognised by the ears, what you type here
+                self.voice.last_lang = typed(text, self.voice.last_lang, windows_language())
             self.emit("heard", {"text": text, "source": source})
             self.emit("state", {"state": "thinking"})
             # Speak while the reply is still streaming in: sentence 1 plays while sentence 2 is made.
@@ -394,7 +412,7 @@ class JarvisApp:
                 if splitter:
                     splitter.feed(delta)
 
-            reply = self.brain.ask(text, on_delta=on_delta)
+            reply = self.brain.ask(text, on_delta=on_delta, lang=self.voice.reply_lang())
             self.emit("reply", {"text": reply})
             if stream:
                 splitter.flush()
@@ -468,8 +486,8 @@ class JarvisApp:
             return
         threading.Thread(target=self.voice.speak, args=(text, "en"), daemon=True).start()
 
-    def media_control(self, action) -> bool:
-        return self.media.control(action)
+    def media_control(self, action, app="") -> bool:
+        return self.media.control(action, app)
 
     def now_playing(self):
         return self.media.current
@@ -479,6 +497,9 @@ class JarvisApp:
 
     def camera_frame(self, img):
         self.emit("camera_frame", {"img": img} if img else {"error": "That camera isn't available."})
+
+    def screen_frame(self, frame):
+        self.emit("screen_frame", frame)
 
     def build_code(self, request):
         return self.brain.build_project(request)
@@ -556,19 +577,24 @@ class JarvisApp:
         return None
 
     def hide_hud(self) -> bool:
-        hwnd = self._hud_hwnd()
-        if hwnd and not user32.IsIconic(hwnd):
-            user32.ShowWindow(hwnd, 0)  # SW_HIDE
-            self._hidden_hwnd = hwnd
-            time.sleep(0.35)
+        """Leave the HUD out of screen pictures. It stays visible to the user. Can be nested (live share + one look)."""
+        with self._hud_lock:
+            hwnd = self._hud_hwnd()
+            if not hwnd:
+                return False
+            self._hud_hidden += 1
+            if self._hud_hidden == 1:
+                if not screen.invisible(hwnd, True):
+                    log.info("the HUD can't be left out of pictures on this PC")
+                time.sleep(0.12)  # until Windows has drawn the screen without it
             return True
-        return False
 
     def show_hud(self):
-        hwnd = getattr(self, "_hidden_hwnd", None)
-        if hwnd:
-            user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
-            self._hidden_hwnd = None
+        with self._hud_lock:
+            self._hud_hidden = max(0, self._hud_hidden - 1)
+            hwnd = self._hud_hwnd()
+            if not self._hud_hidden and hwnd:
+                screen.invisible(hwnd, False)
 
     # ------------------------------------------------------------ updates
 
@@ -621,7 +647,7 @@ class JarvisApp:
     def save_settings(self, values) -> str:
         """Returns a warning for the user, or ""."""
         warning, before = "", self.settings.public()
-        allowed = {"address_as", "model", "voice", "voice_rate", "voice_enabled", "wake_sensitivity",
+        allowed = {"address_as", "voice", "voice_rate", "voice_enabled", "wake_sensitivity",
                    "protected_apps", "ask_before_risky", "home_city", "start_with_windows", "whisper_model",
                    "show_overlay", "clap_to_wake", "show_on_wake", "language", "camera_index", "show_orb",
                    "game_mode", "quiet_in_calls"}
@@ -646,8 +672,6 @@ class JarvisApp:
             threading.Thread(target=self.toolbox.camera.start, daemon=True).start()
         if now["home_city"] != before["home_city"]:
             threading.Thread(target=self.load_weather, daemon=True).start()
-        if now["model"] != before["model"]:  # download and load it now, not only after a restart
-            threading.Thread(target=self._boot_model, daemon=True).start()
         return warning
 
     def _locate(self):
@@ -698,12 +722,7 @@ class JarvisApp:
         self.toolbox.reminders.start()
         threading.Thread(target=self._preload_apps, daemon=True).start()
 
-        self._step("ollama", "Neural core (Ollama)", "run")
-        if self.brain.ensure_ollama():
-            self._step("ollama", "Neural core (Ollama)", "ok")
-            self._boot_model()
-        else:
-            self._step("ollama", "Neural core (Ollama)", "fail", "Install Ollama from ollama.com, then restart Jarvis")
+        self._boot_model()
         threading.Thread(target=self._boot_voice, daemon=True).start()
 
     def _preload_apps(self):
@@ -713,23 +732,28 @@ class JarvisApp:
             log.warning("app list failed", exc_info=True)
 
     def _boot_model(self):
-        model = self.settings["model"]
+        label = "Neural core"
         try:
             if not self.brain.has_model():
-                self._step("model", f"AI model {model}", "run", "Downloading (first start only)...")
+                self._step("model", label, "run", "Downloading my AI, only this once...")
+                last = [0.0]
 
-                def progress(status, done, total):
-                    pct = done * 100 // total
-                    self._step("model", f"AI model {model}", "run",
-                               f"Downloading {pct}% ({done / 1e9:.1f} / {total / 1e9:.1f} GB)")
+                def progress(done, total):
+                    if time.time() - last[0] > 0.5:
+                        last[0] = time.time()
+                        self._step("model", label, "run", f"Downloading my AI, only this once: {done * 100 // total}% "
+                                                          f"({done / 1e9:.1f} of {total / 1e9:.1f} GB)")
 
-                self.brain.pull_model(progress)
-            self._step("model", f"AI model {model}", "run", "Loading into GPU...")
+                self.brain.download_model(progress)
+            self._step("model", label, "run", "Waking up. The very first start takes about a minute...")
             self.brain.warm_up()
-            self._step("model", f"AI model {model}", "ok", "Loaded")
+            self._step("model", label, "ok", "Runs on the processor (slower): no suitable graphics card" if self.brain.engine.on_cpu else "Ready")
+        except OSError as e:  # no internet, disk full
+            log.exception("model setup failed")
+            self._step("model", label, "fail", f"Couldn't get my AI: {e}"[:160])
         except Exception as e:  # noqa: BLE001
             log.exception("model setup failed")
-            self._step("model", f"AI model {model}", "fail", str(e)[:120])
+            self._step("model", label, "fail", str(e)[:160])
 
     def _boot_voice(self):
         if self.quiet:
@@ -865,6 +889,7 @@ class JarvisApp:
         threading.Timer(2.0, lambda: os._exit(0)).start()
         self.voice.stop_speaking()
         self.toolbox.camera.stop()
+        self.brain.engine.stop()
         try:
             if self.tray:
                 self.tray.stop()
@@ -893,7 +918,7 @@ class JarvisApp:
 
     # ------------------------------------------------------------ uninstall
 
-    def uninstall(self, remove_models: bool):
+    def uninstall(self):
         """Remove Jarvis completely: device link, app files, settings, memory, speech models."""
         unins = os.path.join(os.path.dirname(sys.executable), "unins000.exe")
         if not FROZEN or not os.path.exists(unins):
@@ -902,9 +927,8 @@ class JarvisApp:
             self.account.sign_out()
         except Exception:  # noqa: BLE001 - offline: uninstall anyway
             log.warning("sign-out during uninstall failed", exc_info=True)
-        args = [unins, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"] + (["/REMOVEMODELS"] if remove_models else [])
         import subprocess
-        subprocess.Popen(args, close_fds=True)
+        subprocess.Popen([unins, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], close_fds=True)
         threading.Timer(1.0, self.quit).start()
         return "ok"
 

@@ -27,7 +27,7 @@ from pathlib import Path
 import psutil
 import requests
 
-from . import designer, safety
+from . import designer, safety, screen, spotify
 from .config import MEMORY_FILE, REMINDERS_FILE, SCREENSHOT_DIR
 from .reminders import Reminders, write_json
 
@@ -272,7 +272,7 @@ SETTINGS_PAGES = {
 CRITICAL_PROCESSES = {
     "system", "csrss", "wininit", "winlogon", "services", "lsass", "smss", "svchost", "dwm",
     "fontdrvhost", "sihost", "ctfmon", "searchhost", "startmenuexperiencehost",
-    "shellexperiencehost", "runtimebroker", "audiodg", "ollama", "ollama app", "msedgewebview2",
+    "shellexperiencehost", "runtimebroker", "audiodg", "llama-server", "msedgewebview2",
 }
 
 # A browser tab called "Discord" is not the Discord app, and a folder called "Steam" is not Steam.
@@ -302,6 +302,15 @@ def _best_match(query: str, names: list[str]):
     return lowered.index(close[0]) if close else None
 
 
+def _launch(app_id: str):
+    """Open an entry of the Start menu, like a click on it. Asks Windows to do it: starting explorer.exe from
+    here is something antivirus programs refuse ("Access is denied")."""
+    if re.match(r"(https?|steam)://", app_id):
+        os.startfile(app_id)
+    else:
+        os.startfile(f"shell:AppsFolder\\{app_id}")
+
+
 def _apps_from_shell() -> list[tuple[str, str]]:
     import comtypes
     import comtypes.client
@@ -329,14 +338,6 @@ def _apps_from_powershell() -> list[tuple[str, str]]:
     return [(a["Name"], a["AppID"]) for a in data if a.get("Name")]
 
 
-def _jpeg(image, max_side=1280) -> bytes:
-    image = image.convert("RGB")
-    image.thumbnail((max_side, max_side))
-    buf = io.BytesIO()
-    image.save(buf, "JPEG", quality=82)
-    return buf.getvalue()
-
-
 # ---------------------------------------------------------------- the toolbox
 
 class Toolbox:
@@ -345,6 +346,8 @@ class Toolbox:
         self.ctx = ctx
         self.focus = FocusTracker()
         self.focus.start()
+        self.spotify = spotify.Spotify(lambda: [(h, t, _proc_name(p)) for h, t, p in visible_windows()], ctx)
+        self.share = screen.ScreenFeed(getattr(ctx, "screen_frame", None), ctx.hide_hud, ctx.show_hud)
         self.camera = CameraFeed(settings, getattr(ctx, "camera_frame", None))
         self._apps = None
         self._apps_lock = threading.Lock()
@@ -363,8 +366,12 @@ class Toolbox:
         try:
             clean = {k: _coerce(v, params[k].annotation) for k, v in (args or {}).items() if k in params}
             result = fn(**clean)
-        except ToolError as e:
+        except (ToolError, spotify.SpotifyError) as e:
             return f"Error: {e}"
+        except PermissionError:
+            log.exception("tool %s was refused", name)
+            return ("Error: Windows or the antivirus program refused this. The user can allow Jarvis in the antivirus program, "
+                    "or do this step by hand.")
         except Exception as e:  # noqa: BLE001 - any failure is reported back to the model
             log.exception("tool %s failed", name)
             return f"Error: {type(e).__name__}: {e}"
@@ -446,7 +453,7 @@ class Toolbox:
             if existing and app_id.lower() != "microsoft.windows.explorer":
                 bring_to_front(existing[0][0])  # don't stack up copies: switch to the one that's open
                 return f"{app_name} was already open, so I brought it to the front."
-            subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"], creationflags=NO_WINDOW)
+            _launch(app_id)
             return f"Opened {app_name}."
         exe = shutil.which(EXE_FALLBACK.get(q, q)) or shutil.which(q + ".exe")
         if exe:
@@ -671,6 +678,15 @@ class Toolbox:
         return text
 
     @tool()
+    def play_spotify(self, query: str = "") -> str:
+        """Play music in the Spotify app: a song, artist, album, or one of the user's own playlists by name.
+
+        Args:
+            query: what to play, e.g. "Blinding Lights The Weeknd", "chill playlist", "liked songs". Empty = continue the music
+        """
+        return self.spotify.play(query)
+
+    @tool()
     def play_youtube(self, query: str) -> str:
         """Find a video or song on YouTube and play it in the browser.
 
@@ -796,19 +812,35 @@ class Toolbox:
             pyautogui.press(key, presses=1 if "mute" in action else max(1, amount // 2))
             return f"Volume {action}."
 
-    @tool(action=["play_pause", "next", "previous", "stop"])
+    @tool(action=["play", "pause", "next", "previous", "stop"])
     def media_control(self, action: str) -> str:
-        """Control music or video that is playing (Spotify, YouTube, etc.).
+        """Continue, pause or skip the music or video that is on (Spotify, YouTube, etc.). To play something new use play_spotify or play_youtube.
 
         Args:
-            action: play_pause, next, previous or stop
+            action: play (continue), pause, next, previous or stop
         """
-        control = getattr(self.ctx, "media_control", None)
-        if not (control and control(action)):  # talk to the player directly; media keys as fallback
+        media = getattr(self.ctx, "media", None)
+        before = media.read() if media else None
+        if before is None and action == "play":
+            raise ToolError("Nothing is paused that I could continue. Use play_spotify to start music.")
+        if before and before["ad"] and action in ("next", "previous"):
+            return "Spotify is playing an advertisement (free account), it can't be skipped. The music continues right after it."
+        if not self.ctx.media_control(action):  # talk to the player directly; media keys as fallback
+            if before and before["app"] == "Spotify" and action in ("next", "previous"):
+                raise ToolError("Spotify refused to skip. The free version only allows a few skips an hour.")
+            if before and before["playing"] == (action == "play"):
+                return f"It is already {'playing' if action == 'play' else 'paused'}."
             import pyautogui
-            pyautogui.press({"play_pause": "playpause", "next": "nexttrack",
+            pyautogui.press({"play": "playpause", "pause": "playpause", "next": "nexttrack",
                              "previous": "prevtrack", "stop": "stop"}[action])
-        return f"Media: {action.replace('_', '/')}."
+        if not media or action in ("pause", "stop"):
+            return {"pause": "Paused.", "stop": "Stopped."}.get(action, f"Done: {action}.")
+        for _ in range(8):  # say what is really on now
+            time.sleep(0.3)
+            now = media.read()
+            if now and (action == "play" and now["playing"] or before and now["title"] != before["title"]):
+                break
+        return f"Now playing: '{now['title']}'" + (f" by {now['artist']}." if now["artist"] else ".") if now else "Done."
 
     @tool()
     def now_playing(self) -> str:
@@ -1178,31 +1210,135 @@ class Toolbox:
                     return i
         return 1
 
-    def _grab_screen(self, screen: int = -1):
-        import mss
-        from PIL import Image
+    def _grab_screen(self, monitor: int = -1):
         hidden = self.ctx.hide_hud()
         try:
-            with mss.mss() as sct:
-                mons = sct.monitors  # [0] = all monitors together, [1..n] = each monitor
-                index = self._active_monitor(mons) if screen < 0 else screen if screen < len(mons) else 0
-                shot = sct.grab(mons[index])
+            mons = screen.monitors()  # [0] = all monitors together, [1..n] = each monitor
+            index = self._active_monitor(mons) if monitor < 0 else monitor if monitor < len(mons) else 0
+            return screen.grab_area(mons[index])
         finally:
             if hidden:
                 self.ctx.show_hud()
-        return Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
 
-    @tool()
-    def look_at_screen(self, question: str = "Describe what is on the screen.", screen: int = -1) -> str:
-        """Look at the user's screen and answer a question about it (read errors, describe, help).
+    def _find_window(self, name: str):
+        """(hwnd, title) of the open window the user means, by app name first, then by window title."""
+        q = name.lower().strip().removesuffix(" window").removesuffix(" app").strip()
+        q = APP_ALIASES.get(q, q)
+        rows = self._app_windows(q)
+        if not rows:
+            me = os.getpid()
+            others = [(h, t, _proc_name(p)) for h, t, p in visible_windows() if p != me]
+            i = _best_match(q, [t for _, t, _ in others]) if q else None
+            rows = [others[i]] if i is not None else []
+        if not rows:
+            raise ToolError(f"There is no open window called '{name}'.")
+        rows.sort(key=lambda r: r[0] != self.focus.last)  # several: the one used last
+        return rows[0][:2]
+
+    def _named_window(self, question: str) -> str:
+        """The open app a question is about ("what's wrong in Roblox Studio?"), in case the model didn't fill it in."""
+        q, me = question.lower(), os.getpid()
+        for _, title, pid in visible_windows():
+            app = re.split(r"\s[-–—|]\s", title)[-1].strip()
+            if pid != me and len(app) > 4 and re.search(rf"(?<!\w){re.escape(app.lower())}(?!\w)", q):
+                return app
+        return ""
+
+    def _grab_window(self, hwnd, title):
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE: back on the screen, without taking the keyboard
+            time.sleep(0.6)
+        image = screen.grab_window(hwnd)
+        if image is None:  # some games only show themselves on the real screen
+            bring_to_front(hwnd)
+            time.sleep(0.6)
+            rect = wintypes.RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(rect))
+            full = screen.monitors()[0]
+            left, top = max(rect.left, full["left"]), max(rect.top, full["top"])
+            width = min(rect.right, full["left"] + full["width"]) - left
+            height = min(rect.bottom, full["top"] + full["height"]) - top
+            if width < 2 or height < 2:
+                raise ToolError(f"I can't get a picture of '{title}'.")
+            hidden = self.ctx.hide_hud()
+            try:
+                image = screen.grab_area({"left": left, "top": top, "width": width, "height": height})
+            finally:
+                if hidden:
+                    self.ctx.show_hud()
+        return image
+
+    def share_targets(self) -> list[dict]:
+        """What can be shared: every monitor and every open window."""
+        mons = screen.monitors()[1:]
+        me = os.getpid()
+        return ([{"id": f"m{i}", "name": "Whole screen" if len(mons) == 1 else f"Monitor {i}"} for i in range(1, len(mons) + 1)]
+                + [{"id": f"w{h}", "name": t} for h, t, p in visible_windows() if p != me and _proc_name(p) not in CRITICAL_PROCESSES
+                   and "overlay" not in t.lower()][:20])
+
+    def start_share(self, target: str) -> str:
+        """target = an id from share_targets."""
+        kind, number = target[0], int(target[1:])
+        if kind == "m":
+            name = "the whole screen" if len(screen.monitors()) == 2 else f"monitor {number}"
+
+            def grab():
+                mons = screen.monitors()
+                return screen.grab_area(mons[number]) if number < len(mons) else None
+        else:
+            name = next((t for h, t, _ in visible_windows() if h == number), "")
+            if not name:
+                raise ToolError("That window was just closed.")
+            if user32.IsIconic(number):
+                user32.ShowWindow(number, 4)  # SW_SHOWNOACTIVATE: a minimised window has no picture
+
+            def grab():
+                return screen.grab_window(number)
+        self.camera.stop()
+        self.share.start(name, grab)
+        return name
+
+    @tool(action=["start", "stop"])
+    def share_screen(self, action: str, window: str = "") -> str:
+        """Start or stop a live screen share: Jarvis keeps seeing the screen or one window until it is stopped.
 
         Args:
-            question: what to find out from the screen
-            screen: -1 = the monitor the user is working on (default), 0 = all monitors, 1/2/3 = that monitor
+            action: start or stop
+            window: app or window name to share, e.g. "Roblox Studio". Empty = the whole monitor
         """
-        jpeg = _jpeg(self._grab_screen(screen), max_side=1600 if screen == 0 else 1280)
-        self.ctx.capture("screen", jpeg)
-        return self.ctx.vision(question, jpeg)
+        if action == "stop":
+            return "Stopped looking at the screen." if self.share.stop() else "No screen was being shared."
+        if window.strip():
+            target = f"w{self._find_window(window)[0]}"
+        else:
+            target = f"m{self._active_monitor(screen.monitors())}"
+        return f"I can now see {self.start_share(target)} live. The user can ask about it any time."
+
+    @tool()
+    def look_at_screen(self, window: str = "", question: str = "Describe what is on the screen.", monitor: int = -1) -> str:
+        """Look at the user's screen or at one open window and answer a question about it (read errors, describe, help).
+
+        Args:
+            window: app, game or window to look at if the user names one, e.g. "Roblox Studio", "Chrome". Empty = the screen
+            question: what to find out from the picture
+            monitor: -1 = the monitor the user is working on (default), 0 = all monitors, 1/2/3 = that monitor
+        """
+        shared = self.share.target
+        window = window.strip() or self._named_window(question)
+        if window:
+            hwnd, title = self._find_window(window)
+            image, what = self._grab_window(hwnd, title), f"the window \"{title}\""
+        elif shared and monitor < 0 and (image := shared[1]()):
+            what = shared[0]
+        else:
+            image, what = self._grab_screen(monitor), "the whole screen"
+            front = next((t for h, t, _ in visible_windows() if h == self.focus.last), "")
+            if front and monitor < 0:
+                what += f", the user is working in \"{front}\""
+        picture = screen.jpeg(image, max_side=1600)
+        if not shared:
+            self.ctx.capture("screen", screen.jpeg(image, 900))
+        return f"[{what}] " + self.ctx.vision(f"This picture shows {what}. {question}", picture)
 
     @tool()
     def look_through_camera(self, question: str = "Describe what you see.") -> str:
@@ -1229,22 +1365,22 @@ class Toolbox:
                     raise ToolError("The camera didn't return an image.")
             finally:
                 cam.release()
-        jpeg = _jpeg(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
+        jpeg = screen.jpeg(Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)))
         self.ctx.capture("camera", jpeg)
         return self.ctx.vision(question, jpeg)
 
     @tool()
-    def take_screenshot(self, screen: int = 0) -> str:
+    def take_screenshot(self, monitor: int = 0) -> str:
         """Save a screenshot to Pictures/Jarvis.
 
         Args:
-            screen: 0 = all monitors (default), 1/2/3 = that monitor, -1 = the one the user is working on
+            monitor: 0 = all monitors (default), 1/2/3 = that monitor, -1 = the one the user is working on
         """
         SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
         path = SCREENSHOT_DIR / f"screenshot_{dt.datetime.now():%Y%m%d_%H%M%S}.png"
-        image = self._grab_screen(screen)
+        image = self._grab_screen(monitor)
         image.save(path)
-        self.ctx.capture("screen", _jpeg(image, 640))
+        self.ctx.capture("screen", screen.jpeg(image, 640))
         return f"Screenshot saved to {path}."
 
 

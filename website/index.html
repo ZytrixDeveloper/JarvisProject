@@ -45,7 +45,7 @@
         </div>
         <div class="stats">
           <div><b>100%</b><span>Local AI</span></div>
-          <div><b>27</b><span>PC skills</span></div>
+          <div><b>38</b><span>PC skills</span></div>
           <div><b>0 €</b><span>Per month</span></div>
         </div>
       </div>
@@ -108,7 +108,7 @@
         <article class="card feature reveal" data-tilt>
           <div class="icon"><svg viewBox="0 0 24 24"><path d="M9 3h6M12 3v3M5 9a7 7 0 0 1 14 0v4a7 7 0 0 1-14 0Z"/><path d="M9 12h.01M15 12h.01M9.5 16h5"/></svg></div>
           <h3>Local AI brain</h3>
-          <p>Runs Qwen3-VL through Ollama on your own GPU. No subscription, no cloud, your conversations stay on your PC.</p>
+          <p>His AI is built in and runs on your own graphics card. Nothing else to install, no subscription, no cloud, your conversations stay on your PC.</p>
         </article>
         <article class="card feature reveal" data-tilt>
           <div class="icon"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></div>
@@ -159,8 +159,8 @@
       <div class="steps">
         <div class="card step reveal" data-tilt><h3>Wake word</h3><p>A tiny neural net listens only for "Hey Jarvis".</p><small>openWakeWord</small></div>
         <div class="card step reveal" data-tilt><h3>Speech to text</h3><p>Your sentence is transcribed on your CPU.</p><small>Whisper</small></div>
-        <div class="card step reveal" data-tilt><h3>Thinking</h3><p>The local AI decides what to do and which tools to use.</p><small>Qwen3-VL · Ollama</small></div>
-        <div class="card step reveal" data-tilt><h3>Action</h3><p>Jarvis controls apps, files, media or looks at your screen.</p><small>27 PC skills</small></div>
+        <div class="card step reveal" data-tilt><h3>Thinking</h3><p>The local AI decides what to do and which tools to use.</p><small>Qwen3.5 · built in</small></div>
+        <div class="card step reveal" data-tilt><h3>Action</h3><p>Jarvis controls apps, files, media or looks at your screen.</p><small>40 PC skills</small></div>
         <div class="card step reveal" data-tilt><h3>Reply</h3><p>It tells you what it did, out loud and in the HUD.</p><small>Neural voice</small></div>
       </div>
     </div>
@@ -200,10 +200,9 @@
           <a class="btn primary" data-download href="#">
             <svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>Download installer (.exe)</a>
           <ol class="install">
-            <li>Install <a href="https://ollama.com/download" target="_blank" rel="noopener">Ollama</a> (free, runs the AI).</li>
             <li>Run <b>Jarvis-Setup.exe</b> and follow the installer.</li>
             <li>Open Jarvis and click "Sign in with browser" (Google or email).</li>
-            <li>First start downloads the AI model (~6 GB). After that, say "Hey Jarvis".</li>
+            <li>The first start fetches the AI (about 4 GB, only once). After that, say "Hey Jarvis".</li>
           </ol>
           <p class="note">Windows SmartScreen may warn you because the app isn't code-signed yet. Click <b>More info → Run anyway</b>.</p>
         </div>
@@ -233,7 +232,7 @@
           <h3><span class="badge" style="color:var(--green);border-color:rgba(61,255,168,.4)">NOW</span> Version 1</h3>
           <ul>
             <li>"Hey Jarvis" wake word + voice replies</li>
-            <li>Local AI brain with 27 PC skills</li>
+            <li>Local AI brain with 40 PC skills</li>
             <li>Screen and webcam vision</li>
             <li>Confirmations + protected apps</li>
             <li>Iron Man style HUD with live diagnostics</li>
@@ -265,11 +264,11 @@
         <h2>Questions</h2>
       </div>
       <div class="faq">
-        <details class="card reveal"><summary>Is Jarvis free?</summary><p>Yes. The AI runs on your own PC through Ollama, so there are no monthly costs.</p></details>
-        <details class="card reveal"><summary>Does it send my conversations anywhere?</summary><p>No. Your voice is transcribed on your PC and the AI runs locally. Only web searches and the speaking voice use the internet. Your account only stores your email and which PCs are linked.</p></details>
+        <details class="card reveal"><summary>Is Jarvis free?</summary><p>Yes. The AI is built in and runs on your own PC, so there are no monthly costs.</p></details>
+        <details class="card reveal"><summary>Does it send my conversations anywhere?</summary><p>No. Your voice is transcribed on your PC and the AI runs locally. Only web searches and the speaking voice use the internet. Your account stores your email, which PCs are linked, and their country with a position rounded to about 100 km.</p></details>
         <details class="card reveal"><summary>Can it break my computer?</summary><p>Jarvis asks before anything risky (deleting, shutting down, running commands), sends deleted files to the Recycle Bin, refuses to touch system folders and never closes apps on your protected list.</p></details>
         <details class="card reveal"><summary>Windows or my antivirus warns about Jarvis. Is it safe?</summary><p>Yes. Jarvis is open source: every line of code is public on GitHub, and each download lists its SHA-256 fingerprint so you can check the file wasn't changed. New apps without a paid code-signing certificate get a "Windows protected your PC" notice until enough people have installed them; click <b>More info → Run anyway</b>. Some antivirus programs (for example Avast or 360) also scan new apps for a few seconds while they install; the installer waits for that automatically.</p></details>
-        <details class="card reveal"><summary>Does the world map show where I live?</summary><p>No. Each linked PC reports only its country, rounded to a whole map region. No city, address or personal details are ever shown.</p></details>
+        <details class="card reveal"><summary>Does the world map show where I live?</summary><p>No. The map only shows one point per country. Each linked PC reports its country and a position rounded to about 100 km, never a city or address.</p></details>
         <details class="card reveal"><summary>Which languages does it speak?</summary><p>Jarvis answers in the language you talk to it in, with a native voice for over 25 languages including Slovak, Czech, German and Polish.</p></details>
         <details class="card reveal"><summary>My PC has no NVIDIA GPU. Will it work?</summary><p>Yes, but answers are slower because the AI runs on the CPU. You can pick a smaller model in Settings.</p></details>
       </div>

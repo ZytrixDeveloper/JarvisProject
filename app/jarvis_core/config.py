@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 
 APP_NAME = "Jarvis"
-APP_VERSION = "0.2.1"
+APP_VERSION = "0.3.0"
 
 # Filled in once the website + Supabase project exist. These are public values
 # (the publishable/anon key is meant to ship inside apps; data is protected by RLS).
@@ -18,7 +18,10 @@ WEBSITE_URL = "https://zytrixdeveloper.github.io/JarvisProject"
 GITHUB_REPO = "ZytrixDeveloper/JarvisProject"  # updates come from this repo's GitHub Releases
 
 DATA_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / "Jarvis"
-MODELS_DIR = DATA_DIR / "models"
+MODELS_DIR = DATA_DIR / "models"  # models downloaded later, e.g. the bigger AI
+FROZEN = getattr(sys, "frozen", False)
+# The AI engine and models that come with Jarvis: next to Jarvis.exe, or vendor/ai when running from source.
+BUNDLED_AI = Path(sys.executable).parent / "ai" if FROZEN else Path(__file__).resolve().parents[2] / "vendor" / "ai"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 SESSION_FILE = DATA_DIR / "session.bin"
 MEMORY_FILE = DATA_DIR / "memory.json"
@@ -29,9 +32,6 @@ SCREENSHOT_DIR = Path.home() / "Pictures" / "Jarvis"
 for _d in (DATA_DIR, MODELS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
-FROZEN = getattr(sys, "frozen", False)
-
-
 def resource_path(rel: str) -> Path:
     """Path to a bundled file, both when running from source and from the EXE."""
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
@@ -40,8 +40,7 @@ def resource_path(rel: str) -> Path:
 
 DEFAULTS = {
     "address_as": "sir",
-    "model": "qwen3-vl:4b-instruct",
-    "ollama_host": "http://127.0.0.1:11434",
+    "model": "qwen3.5-4b",
     "context_size": 8192,
     "voice": "en-GB-RyanNeural",
     "voice_rate": "+4%",
@@ -69,6 +68,7 @@ DEFAULTS = {
 # Settings that only work with certain values. Anything else (e.g. the empty speech model that
 # old versions could save) falls back to the default.
 CHOICES = {
+    "model": ("qwen3.5-4b",),
     "whisper_model": ("base", "small", "medium", "base.en", "small.en", "medium.en"),
 }
 
@@ -81,7 +81,7 @@ def _valid(key, value) -> bool:
         return isinstance(default, bool) and isinstance(value, bool)
     if isinstance(default, (int, float)):
         return isinstance(value, (int, float))
-    if key in ("model", "ollama_host", "voice", "language", "address_as", "hotkey"):
+    if key in ("voice", "language", "address_as", "hotkey"):
         return isinstance(value, str) and bool(value.strip())
     return isinstance(value, type(default))
 

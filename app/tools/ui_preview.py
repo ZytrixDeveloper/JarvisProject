@@ -13,14 +13,15 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from jarvis_core.config import APP_VERSION, DEFAULTS  # noqa: E402
+from jarvis_core.languages import LANGUAGES  # noqa: E402
 
 
 def voice_lists():
     """VOICES and LANGUAGES without importing the audio libraries."""
     tree = ast.parse((ROOT / "jarvis_core" / "voice.py").read_text("utf-8"))
     ns = {n.targets[0].id: ast.literal_eval(n.value) for n in tree.body
-          if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") in ("VOICES", "LANGUAGES")}
-    return ns["VOICES"], ns["LANGUAGES"]
+          if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "VOICES"}
+    return ns["VOICES"], [("auto", "Automatic (the language you speak)")] + [(code, entry[0]) for code, entry in LANGUAGES.items()]
 
 
 MOCK = """
@@ -30,6 +31,8 @@ window.fake = {
   save_settings: (v) => { Object.assign(fake.settings, v); return { settings: fake.settings, warning: "" }; },
   settings: __SETTINGS__,
   list_cameras: () => ["Integrated Webcam", "OBS Virtual Camera"],
+  share_targets: () => [{ id: "m1", name: "Whole screen" }, { id: "w1", name: "Deluxe Donations - Roblox Studio" }, { id: "w2", name: "A very long window title that doesn't fit into the panel at all - Google Chrome" }],
+  share_screen: () => "",
   initial_topic: () => "",
   load: (t) => Array.from({ length: 6 }, (_, i) => ({ title: `${t || "Top"} headline ${i + 1}`, source: "BBC News", domain: "", url: "https://example.com/" + i, age: "5 min ago" })),
   live_video: () => null,

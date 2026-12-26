@@ -7,7 +7,51 @@ import sys
 from jarvis_core.config import LOG_FILE
 
 
+def self_test(report: str):
+    """Jarvis.exe --selftest file.json: load every part without showing or changing anything (used before publishing)."""
+    import importlib
+    import json
+    import subprocess
+
+    from jarvis_core.config import APP_VERSION, BUNDLED_AI, Settings, resource_path
+    out = {"version": APP_VERSION, "tools": 0, "errors": []}
+
+    def check(name, fn):
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001 - everything goes into the report
+            out["errors"].append(f"{name}: {type(e).__name__}: {e}")
+
+    for name in ("app", "voice", "faster_whisper", "openwakeword.model", "edge_tts", "miniaudio", "cv2", "pycaw.pycaw", "pyautogui", "pyperclip",
+                 "keyboard", "send2trash", "mss", "ddgs", "pystray", "webview", "screen_brightness_control", "pygrabber.dshow_graph", "pyttsx3",
+                 "winrt.windows.media.control"):
+        check(name, lambda n=name: importlib.import_module(f"jarvis_core.{n}" if n in ("app", "voice") else n))
+
+    def tools():
+        from jarvis_core import designer
+        from jarvis_core.tools import Toolbox
+        out["tools"] = len(Toolbox(Settings(), None).schemas())
+        designer.from_template("car", {})
+
+    def pages():
+        for page in ("index.html", "hud.js", "hud.css", "lab.html", "lab.js", "lab.css", "news.html"):
+            if not resource_path(f"ui/{page}").is_file():
+                raise FileNotFoundError(page)
+
+    check("tools", tools)
+    check("pages", pages)
+    exe = BUNDLED_AI / "engine" / "llama-server.exe"
+    if exe.is_file():  # it is added by the installer, so not there right after building
+        check("engine", lambda: subprocess.run([str(exe), "--version"], check=True, timeout=30, capture_output=True, creationflags=0x08000000))
+    with open(report, "w", encoding="utf-8") as f:
+        json.dump(out, f)
+
+
 def main():
+    if "--selftest" in sys.argv[:-1]:
+        import os
+        self_test(sys.argv[sys.argv.index("--selftest") + 1])
+        os._exit(0)  # don't wait for background threads
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",

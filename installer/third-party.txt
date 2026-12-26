@@ -1,0 +1,14 @@
+J.A.R.V.I.S. includes these projects. Thank you!
+
+llama.cpp (AI engine)                       MIT License            https://github.com/ggml-org/llama.cpp
+Qwen3.5 4B (AI model)                       Apache License 2.0     https://huggingface.co/ggml-org/Qwen3.5-4B-GGUF
+Whisper small / faster-whisper (speech)     MIT License            https://huggingface.co/Systran/faster-whisper-small
+openWakeWord (program)                      Apache License 2.0     https://github.com/dscripka/openWakeWord
+openWakeWord "Hey Jarvis" model             CC BY-NC-SA 4.0        https://github.com/dscripka/openWakeWord
+    This model may be shared for free with this notice, but not used commercially.
+LLVM OpenMP runtime (libomp)                Apache License 2.0 with LLVM exceptions
+Microsoft Visual C++ runtime                Microsoft Software License Terms
+
+License texts: https://www.apache.org/licenses/LICENSE-2.0
+               https://opensource.org/license/mit
+               https://creativecommons.org/licenses/by-nc-sa/4.0/

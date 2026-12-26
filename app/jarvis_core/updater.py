@@ -15,6 +15,10 @@ LATEST = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 ASSET = "Jarvis-Setup.exe"
 
 
+# Written into the release notes by tools/publish.py: versions older than this have to update.
+MINIMUM = re.compile(r"\s*<!--\s*minimum:\s*v?([\d.]+)\s*-->\s*")
+
+
 def _version(text: str) -> tuple:
     return tuple(int(n) for n in re.findall(r"\d+", text)[:3])
 
@@ -31,7 +35,10 @@ def check():
     asset = next((a for a in rel.get("assets", []) if a["name"] == ASSET), None)
     if asset is None:
         return None
-    return {"version": rel["tag_name"].lstrip("v"), "current": APP_VERSION, "notes": (rel.get("body") or "")[:2000],
+    body = rel.get("body") or ""
+    minimum = MINIMUM.search(body)
+    return {"version": rel["tag_name"].lstrip("v"), "current": APP_VERSION, "notes": MINIMUM.sub("\n", body).strip()[:2000],
+            "required": bool(minimum) and _version(APP_VERSION) < _version(minimum.group(1)),
             "url": asset["browser_download_url"], "size": asset["size"], "digest": asset.get("digest") or ""}
 
 

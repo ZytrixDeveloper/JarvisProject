@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from jarvis_core import safety, tools
+from jarvis_core import safety, spotify, tools
 from jarvis_core.config import Settings
 
 
@@ -136,7 +136,8 @@ class ToolTest(unittest.TestCase):
     def test_open_app(self):
         self.assertIn("Chrome", self.ok("open_app", name="chrome"))
         self.ok("open_app", name="calculator")  # found although Windows calls it Kalkulačka
-        self.assertIn("WindowsCalculator", str(self.launched[-1]))
+        self.assertIn("shell:AppsFolder\\Microsoft.WindowsCalculator", self.opened[-1])
+        self.assertEqual(self.launched, [], "antivirus programs refuse it when Jarvis starts explorer.exe")
         self.ok("open_app", name="bluetooth settings")
         self.assertEqual(self.opened[-1], "ms-settings:bluetooth")
         self.patch(tools, "_apps_from_shell", lambda: self.fail("must not search again for a known program"))
@@ -144,6 +145,63 @@ class ToolTest(unittest.TestCase):
         self.assertIn("taskmgr", self.opened[-1].lower())
         self.patch(tools, "_apps_from_shell", lambda: self.box._apps or [("A", "a")])
         self.fails("open_app", name="qqqqzzz")
+
+    def test_a_refused_action_is_explained(self):
+        def refuse(*a):
+            raise PermissionError(13, "Access is denied")
+        self.patch(os, "startfile", refuse)
+        out = self.fails("open_app", name="discord")
+        self.assertIn("antivirus", out)
+        self.assertNotIn("PermissionError", out)
+
+    # ------------------------------------------------------------ music
+
+    def spotify(self, *songs, items=()):
+        """A pretend Spotify window. songs = what it plays, one after another."""
+        songs = [dict(title=t, artist=a, playing=p, app="Spotify", ad=a == "Spotify") for t, a, p in songs]
+        read = lambda app="": songs.pop(0) if len(songs) > 1 else songs[0] if songs else None  # noqa: E731
+        self.ctx.media = mock.Mock(read=read, control=lambda *a: self.launched.append(a) or True)
+        sp, pressed = self.box.spotify, []
+        self.patch(sp, "_hwnd", lambda: 1)
+        self.patch(sp, "_items", lambda h: (list(items), (0, 0, 1500, 800)))
+        self.patch(sp, "_press", pressed.append)
+        self.patch(spotify.time, "sleep", lambda s: None)
+        return pressed
+
+    PAGE = [(50000, "Main mix Playlist • Me", "x list-row__on-click", (15, 440, 350, 505), "row"),
+            (50000, "Prehrať Main mix", "button-tertiary", (23, 450, 71, 499), "my mix"),
+            (50000, "Pozastaviť", "button-primary", (752, 745, 785, 778), "bar"),
+            (50026, "Hľadanie blinding+lights | Spotify", "", (369, 63, 1239, 729), "page"),
+            (50026, "Blinding Lights", "", (390, 127, 1218, 231), "result"),
+            (50000, "Prehrať", "button-primary", (1153, 155, 1202, 203), "top result")]
+
+    def test_spotify_search_and_own_playlists(self):
+        old, new = ("Old", "X", True), ("Blinding Lights", "The Weeknd", True)
+        pressed = self.spotify(old, new, items=self.PAGE)
+        self.assertIn("'Blinding Lights' by The Weeknd", self.ok("play_spotify", query="Blinding Lights"))
+        self.assertEqual((pressed, self.opened[-1]), (["top result"], "spotify:search:Blinding%20Lights"))
+        pressed = self.spotify(old, new, items=self.PAGE)
+        self.assertIn("from: Main mix", self.ok("play_spotify", query="my main mix playlist"))
+        self.assertEqual(pressed, ["my mix"])
+
+    def test_spotify_continues_and_admits_problems(self):
+        self.spotify(("Old", "X", False), ("Old", "X", True))
+        self.assertIn("'Old' by X", self.ok("play_spotify", query="spotify"))
+        self.assertIn(("play", "spotify"), self.launched)
+        self.spotify(("Old", "X", True), ("Listen without ads", "Spotify", True), items=self.PAGE)
+        self.assertIn("advertisement", self.ok("play_spotify", query="blinding lights"))
+        self.assertIn("can't be skipped", self.ok("media_control", action="next"))
+        clock = iter(range(10 ** 6))
+        self.patch(spotify.time, "time", lambda: next(clock))
+        self.spotify(("Old", "X", True), items=self.PAGE)  # Spotify is slow: "Old" must not be announced as the new song
+        self.assertIn("loading 'Blinding Lights'", self.ok("play_spotify", query="blinding lights"))
+        self.spotify(("Old", "X", True), items=self.PAGE[:3])  # the search page never appears
+        self.assertIn("couldn't find", self.fails("play_spotify", query="qqzz"))
+
+    def test_library_names(self):
+        names = ["Obľúbené skladby", "Main playlist for basic uses", "Imagine Dragons", "Večne milovaná"]
+        for query, hit in (("my main playlist", 1), ("imagine dragons", 2), ("vecne milovana", 3), ("Believer Imagine Dragons", None), ("lofi beats", None), ("my playlist", None)):
+            self.assertEqual(spotify.pick(query, names), hit, query)
 
     def test_open_app_ignores_a_browser_tab_with_the_same_name(self):
         self.windows((1, "Discord - Google Chrome", "chrome"))
@@ -278,6 +336,7 @@ class ToolTest(unittest.TestCase):
         self.patch(sbc, "set_brightness", level.append)
         self.assertIn("100%", self.ok("set_brightness", level=500))
         self.assertEqual(level, [100])
+        self.ctx.media = None
         self.ok("media_control", action="next")
         self.assertIn("'Nocturne' by Chopin, 1:01 of 3:20", self.ok("now_playing"))
         self.assertIn("Discord", self.ok("call_status"))
@@ -444,9 +503,22 @@ class ToolTest(unittest.TestCase):
 
     def test_vision_and_screenshot(self):
         from PIL import Image
-        self.patch(self.box, "_grab_screen", lambda screen=-1: Image.new("RGB", (3000, 1200)))
+        self.patch(self.box, "_grab_screen", lambda monitor=-1: Image.new("RGB", (3000, 1200)))
         self.assertIn("I see it", self.ok("look_at_screen", question="what?"))
         self.assertEqual(self.ctx.shown[-1], ("capture", "screen", True))
+        self.windows((5, "My Game - Roblox Studio", "robloxstudiobeta"), (6, "Song", "spotify"))
+        looked = []
+        self.patch(tools.screen, "grab_window", lambda h: looked.append(h) or Image.new("RGB", (800, 600)))
+        self.assertIn("My Game", self.ok("look_at_screen", question="what is it?", window="Roblox Studio"))
+        self.assertEqual(looked, [5])
+        self.ok("look_at_screen", question="What is the error in Roblox Studio?")  # named in the question only
+        self.assertEqual(looked, [5, 5])
+        self.assertIn("no open window", self.fails("look_at_screen", window="Photoshop"))
+        self.assertIn("live", self.ok("share_screen", action="start", window="spotify"))
+        self.assertIn("[Song]", self.ok("look_at_screen", question="what is it?"))  # looks at what is shared
+        self.assertEqual(looked[-1], 6)
+        self.assertIn("Stopped", self.ok("share_screen", action="stop"))
+        self.assertIn("No screen", self.ok("share_screen", action="stop"))
         self.patch(tools, "SCREENSHOT_DIR", self.dir / "shots")
         self.ok("take_screenshot")
         self.assertEqual(len(list((self.dir / "shots").glob("*.png"))), 1)
