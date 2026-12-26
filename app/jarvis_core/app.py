@@ -15,10 +15,10 @@ import winreg
 import webview
 
 from . import tools as tools_mod
-from . import live, updater
+from . import designer, live, updater
 from .live import MediaWatcher
 from .account import Account
-from .brain import Brain, SentenceSplitter
+from .brain import Brain, SentenceSplitter, clean_reply
 from .config import APP_NAME, APP_VERSION, DATA_DIR, FROZEN, Settings, resource_path
 from ctypes import wintypes
 
@@ -45,7 +45,8 @@ TOOL_CAPTIONS = {
     "move_file": "Moving {source}", "delete_file": "Moving {path} to the Recycle Bin",
     "run_command": "Running a command", "look_at_screen": "Analysing your screen",
     "look_through_camera": "Scanning through the camera", "take_screenshot": "Taking a screenshot",
-    "design_3d": "Designing {project} in the 3D Lab", "build_project": "Building {request}",
+    "design_3d": "Designing {project} in the 3D Lab",
+    "list_reminders": "Checking your reminders", "cancel_reminder": "Cancelling a reminder", "build_project": "Building {request}",
     "now_playing": "Checking what's playing", "call_status": "Checking your calls",
 }
 
@@ -68,17 +69,52 @@ class LabApi:
     def get_design(self):
         return self._app.lab_design
 
-    def redesign(self, prompt):
-        design = self._app.brain.design(prompt)
+    def templates(self):
+        """The ready-made models with their adjustable values. These work without the AI."""
+        return designer.catalogue()
+
+    def from_template(self, name, params):
+        self._app.lab_design = designer.from_template(name, params or {})
+        return self._app.lab_design
+
+    def redesign(self, prompt, current=None):
+        """New design from a description, or a changed version when `current` is given."""
+        try:
+            design = self._app.brain.design(str(prompt), current)
+        except Exception as e:  # noqa: BLE001 - shown in the Lab window
+            log.exception("design failed")
+            offline = not self._app.brain.ollama_running()
+            return {"error": "The AI (Ollama) isn't running. The ready-made models still work."
+                    if offline else f"That didn't work: {str(e)[:120]}. Try describing it differently."}
         self._app.lab_design = design
         return design
 
     def save(self, design):
-        folder = tools_mod.known_folder("documents") / "Jarvis Designs"
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / f"design_{time.strftime('%Y%m%d_%H%M%S')}.json"
-        path.write_text(json.dumps(design, indent=1, ensure_ascii=False), "utf-8")
+        path = designer.save_design(design, tools_mod.designs_folder())
+        self._app.lab_design = design
         return str(path)
+
+    def list_designs(self):
+        return designer.list_designs(tools_mod.designs_folder())
+
+    def load_design(self, file):
+        self._app.lab_design = designer.load_design(tools_mod.designs_folder(), str(file))
+        return self._app.lab_design
+
+    def export(self, title, kind, data_b64):
+        """Save a GLB (Blender, Roblox), STL (3D printing) or PNG made by the Lab."""
+        return str(designer.save_export(tools_mod.designs_folder(), title, kind, data_b64))
+
+    def open_folder(self):
+        folder = tools_mod.designs_folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        os.startfile(folder)
+
+    def toggle_maximize(self):
+        window = self._app.lab_window
+        if window is not None:
+            (window.restore if self._app.lab_big else window.maximize)()
+            self._app.lab_big = not self._app.lab_big
 
     def close(self):
         self._app.close_lab()
@@ -117,7 +153,9 @@ class Api:
     def ready(self):
         a = self._app
         a.ui_ready.set()
-        return {"version": APP_VERSION, "user": a.account.user, "accountConfigured": a.account.configured,
+        # Show what Windows really does, not what was asked for (antivirus programs can block it).
+        a.settings.update({"start_with_windows": autostart_enabled()})
+        return {"version": APP_VERSION, "micOn": a.voice.mic_on, "user": a.account.user, "accountConfigured": a.account.configured,
                 "settings": a.settings.public(), "voices": VOICES, "languages": LANGUAGES,
                 "hotkey": a.settings["hotkey"], "installed": FROZEN}
 
@@ -127,13 +165,13 @@ class Api:
             threading.Thread(target=self._app.handle_command, args=(text, "text"), daemon=True).start()
 
     def mic(self):
-        self._app.voice.trigger()
+        self._app.listen()
 
     def set_mic(self, on):
         self._app.voice.set_mic(bool(on))
 
     def stop_speaking(self):
-        self._app.voice.stop_speaking()
+        self._app.cancel()
 
     def confirm_answer(self, cid, yes):
         self._app.answer_confirm(cid, bool(yes))
@@ -149,8 +187,8 @@ class Api:
         self._app.emit("account", {"user": None, "required": self._app.account.configured})
 
     def save_settings(self, values):
-        self._app.save_settings(values or {})
-        return self._app.settings.public()
+        warning = self._app.save_settings(values or {})
+        return {"settings": self._app.settings.public(), "warning": warning}
 
     def open_data_folder(self):
         os.startfile(DATA_DIR)
@@ -212,9 +250,11 @@ class JarvisApp:
         self.tray = None
         self.lab_window = None
         self.lab_design = None
+        self.lab_big = False
         self._hud = None
         self.fullscreen = False
         self._events = queue.Queue()
+        self._tray_hint_shown = False
         self.ui_ready = threading.Event()
         self._busy = threading.Lock()
         self._confirm = None
@@ -225,7 +265,7 @@ class JarvisApp:
         self.voice.on_wake = self._on_wake
         if quiet:
             self.voice.speak = lambda text: None
-        self.overlay = Overlay(self.settings, on_open=self.show_window, on_listen=self.voice.trigger,
+        self.overlay = Overlay(self.settings, on_open=self.show_window, on_listen=self.listen,
                                hud_visible=self.hud_shown)
         self.account = Account(self.settings)
         self.account.enabled = require_account
@@ -278,7 +318,10 @@ class JarvisApp:
 
     def _stats_loop(self):
         while True:
-            self.emit("stats", tools_mod.stats())
+            try:
+                self.emit("stats", tools_mod.stats())
+            except Exception:  # noqa: BLE001 - a sensor hiccup must not freeze the gauges for good
+                log.debug("stats failed", exc_info=True)
             time.sleep(2)
 
     def load_news(self, topic=""):
@@ -292,22 +335,44 @@ class JarvisApp:
                 self.load_news()
             except Exception:  # noqa: BLE001 - offline etc., try again later
                 log.warning("news refresh failed", exc_info=True)
-            try:
-                self.emit("weather", {"text": self.toolbox.get_weather("")})
-            except Exception:  # noqa: BLE001
-                log.warning("weather refresh failed", exc_info=True)
+            self.load_weather()
             time.sleep(15 * 60)
 
+    def load_weather(self):
+        try:
+            self.emit("weather", {"text": self.toolbox.get_weather("")})
+        except Exception as e:  # noqa: BLE001
+            log.warning("weather refresh failed", exc_info=True)
+            if isinstance(e, tools_mod.ToolError):  # e.g. a misspelled home city
+                self.emit("weather", {"text": str(e)})
+
     # ------------------------------------------------------------ the main command path
+
+    def listen(self):
+        """Mic button, hotkey, orb or tray: listen now, dropping whatever Jarvis was busy with."""
+        if self._confirm:  # already waiting for a yes or no
+            return
+        if self._busy.locked():
+            self.cancel()
+        self.voice.trigger()
+
+    def cancel(self):
+        """Esc: stop talking, stop thinking, and count an open question as "no"."""
+        self.voice.stop_speaking()
+        if self._busy.locked():
+            self.brain.cancel()
+        if self._confirm:
+            self.answer_confirm(self._confirm[0], False)
 
     def handle_command(self, text, source="text"):
         if self.account.configured and not self.account.user:
             self.emit("notice", {"text": "Link your account first."})
             self.voice.busy(False)
             return
-        if not self._busy.acquire(blocking=False):
+        if not self._busy.acquire(timeout=3 if source == "voice" else 0.2):  # a cancelled request needs a moment
             self.emit("notice", {"text": "Still working on the last request."})
             return
+        stream = None
         try:
             self.voice.busy(True)
             self.emit("heard", {"text": text, "source": source})
@@ -332,17 +397,19 @@ class JarvisApp:
             reply = self.brain.ask(text, on_delta=on_delta)
             self.emit("reply", {"text": reply})
             if stream:
-                if streamed:
-                    splitter.flush()
-                else:  # error messages etc. arrive without streaming
-                    stream.add(reply)
+                splitter.flush()
+                if reply != "Stopped." and reply not in clean_reply("".join(streamed)):
+                    stream.add(reply)  # error messages etc. arrive without streaming
                 stream.finish()
+                stream = None
                 self.emit("state", {"state": "speaking"})
                 player.join(timeout=180)
         except Exception:  # noqa: BLE001 - never let one bad request kill the app
             log.exception("command failed")
             self.emit("reply", {"text": "Something went wrong on my side. The details are in the log."})
         finally:
+            if stream:  # something went wrong half-way: let the speech threads end
+                stream.finish()
             self.overlay.hide()
             self.emit("state", {"state": "idle"})
             self.voice.busy(False)
@@ -356,20 +423,34 @@ class JarvisApp:
         cid = secrets.token_hex(4)
         done, result = threading.Event(), {"yes": False}
         self._confirm = (cid, done, result)
-        self.emit("confirm", {"id": cid, "text": question, "timeout": 25})
+        silent = self.quiet or self.silent_now()  # in a call: never talk into it, and never take
+        if not self.hud_shown() and not (self.settings["game_mode"] and fullscreen_app_active()):
+            self.show_window()                    # a "yes" that was meant for the caller
+        self.emit("confirm", {"id": cid, "text": question, "timeout": 0 if not silent else 40, "voice": not silent})
         self.emit("state", {"state": "confirm"})
         if self.settings["show_overlay"]:
             self.overlay.show("JARVIS  ·  Waiting for your confirmation")
-        self.voice.speak(f"{question.splitlines()[0]} Shall I proceed, {self.settings['address_as']}?")
+        if not silent:
+            self.voice.speak(f"{question.splitlines()[0]} Shall I proceed, {self.settings['address_as']}?", lang="en")
+            self.emit("confirm_timer", {"id": cid, "timeout": 25})  # the countdown starts when he has finished asking
 
         def by_voice():
-            answer = self.voice.ask_yes_no(timeout=20)
-            if answer is not None and not done.is_set():
-                result["yes"] = answer
-                done.set()
+            deadline = time.time() + 22
+            while not done.is_set() and time.time() < deadline:
+                answer = self.voice.ask_yes_no(timeout=deadline - time.time())
+                if done.is_set():
+                    return
+                if answer is not None:
+                    result["yes"] = answer
+                    done.set()
+                elif not self.voice.mic_on or not self.voice.stt_ready:
+                    return
 
-        threading.Thread(target=by_voice, daemon=True).start()
-        done.wait(25)
+        if not silent and not done.is_set():
+            threading.Thread(target=by_voice, daemon=True).start()
+        done.wait(40 if silent else 25)
+        done.set()
+        self.voice.cancel_question()
         self._confirm = None
         self.emit("confirm_done", {"id": cid, "yes": result["yes"]})
         self.emit("state", {"state": "thinking"})
@@ -382,10 +463,10 @@ class JarvisApp:
 
     def announce(self, text):
         self.emit("reply", {"text": text, "announce": True})
-        if self.silent_now():
+        if self.silent_now() or self.quiet:
             self.emit("notice", {"text": text})
             return
-        threading.Thread(target=self.voice.speak, args=(text,), daemon=True).start()
+        threading.Thread(target=self.voice.speak, args=(text, "en"), daemon=True).start()
 
     def media_control(self, action) -> bool:
         return self.media.control(action)
@@ -419,9 +500,10 @@ class JarvisApp:
                 return
             except Exception:  # noqa: BLE001 - window was closed
                 self.lab_window = None
+        self.lab_big = False
         self.lab_window = webview.create_window(
             "J.A.R.V.I.S. 3D Lab", str(resource_path("ui/lab.html")), js_api=LabApi(self),
-            width=1280, height=800, min_size=(800, 560), frameless=True, easy_drag=False,
+            width=1360, height=840, min_size=(900, 600), frameless=True, easy_drag=False,
             background_color="#02070c")
         self.lab_window.events.closed += lambda: setattr(self, "lab_window", None)
 
@@ -530,12 +612,15 @@ class JarvisApp:
     # ------------------------------------------------------------ account
 
     def on_linked(self, user):
+        self.account.keep_alive()
         self.emit("account", {"user": user, "required": True})
         self.announce(f"Account linked. Welcome, {user['name']}.")
 
     # ------------------------------------------------------------ settings
 
-    def save_settings(self, values):
+    def save_settings(self, values) -> str:
+        """Returns a warning for the user, or ""."""
+        warning, before = "", self.settings.public()
         allowed = {"address_as", "model", "voice", "voice_rate", "voice_enabled", "wake_sensitivity",
                    "protected_apps", "ask_before_risky", "home_city", "start_with_windows", "whisper_model",
                    "show_overlay", "clap_to_wake", "show_on_wake", "language", "camera_index", "show_orb",
@@ -553,10 +638,17 @@ class JarvisApp:
                 set_autostart(bool(clean["start_with_windows"]))
             except OSError:  # antivirus programs often block new apps from adding startup entries
                 log.warning("autostart change blocked", exc_info=True)
-                self.emit("notice", {"text": "Windows or your antivirus blocked 'Start with Windows'."})
-        if "camera_index" in clean and self.toolbox.camera.running:  # switch the live view to the new camera
-            self.toolbox.camera.stop()
-            threading.Timer(0.5, self.toolbox.camera.start).start()
+                self.settings.update({"start_with_windows": autostart_enabled()})
+                warning = "Windows or your antivirus blocked 'Start with Windows'. Allow Jarvis there, then try again."
+        now = self.settings.public()
+        if now["camera_index"] != before["camera_index"] and self.toolbox.camera.running:
+            self.toolbox.camera.stop()  # switch the live view to the new camera
+            threading.Thread(target=self.toolbox.camera.start, daemon=True).start()
+        if now["home_city"] != before["home_city"]:
+            threading.Thread(target=self.load_weather, daemon=True).start()
+        if now["model"] != before["model"]:  # download and load it now, not only after a restart
+            threading.Thread(target=self._boot_model, daemon=True).start()
+        return warning
 
     def _locate(self):
         """Approximate location from the IP address, so Jarvis knows your city and time zone."""
@@ -603,6 +695,8 @@ class JarvisApp:
         threading.Thread(target=self._calls_loop, daemon=True).start()
         self.media.start()
         self._register_hotkey()
+        self.toolbox.reminders.start()
+        threading.Thread(target=self._preload_apps, daemon=True).start()
 
         self._step("ollama", "Neural core (Ollama)", "run")
         if self.brain.ensure_ollama():
@@ -611,6 +705,12 @@ class JarvisApp:
         else:
             self._step("ollama", "Neural core (Ollama)", "fail", "Install Ollama from ollama.com, then restart Jarvis")
         threading.Thread(target=self._boot_voice, daemon=True).start()
+
+    def _preload_apps(self):
+        try:
+            self.toolbox._start_apps()  # so the first "open ..." is instant
+        except Exception:  # noqa: BLE001
+            log.warning("app list failed", exc_info=True)
 
     def _boot_model(self):
         model = self.settings["model"]
@@ -677,7 +777,7 @@ class JarvisApp:
     def _register_hotkey(self):
         try:
             import keyboard
-            keyboard.add_hotkey(self.settings["hotkey"], self.voice.trigger)
+            keyboard.add_hotkey(self.settings["hotkey"], lambda: threading.Thread(target=self.listen, daemon=True).start())
         except Exception:  # noqa: BLE001
             log.exception("hotkey registration failed")
 
@@ -689,7 +789,7 @@ class JarvisApp:
             from .icon import reactor_icon
             menu = pystray.Menu(
                 pystray.MenuItem("Show Jarvis", lambda: self.show_window(), default=True),
-                pystray.MenuItem("Listen", lambda: self.voice.trigger()),
+                pystray.MenuItem("Listen", lambda: self.listen()),
                 pystray.MenuItem("Microphone on", lambda: self.voice.set_mic(not self.voice.mic_on),
                                  checked=lambda item: self.voice.mic_on),
                 pystray.MenuItem("Quit", lambda: self.quit()),
@@ -749,8 +849,13 @@ class JarvisApp:
 
     def hide_to_tray(self):
         if self.tray:
+            if self.toolbox.camera.running:  # never keep filming when nobody can see the live view
+                self.toolbox.camera.stop()
+                self.emit("camera_off", {})
             self.window.hide()
-            self.tray.notify("Still running. Say \"Hey Jarvis\" or use the tray icon.", "J.A.R.V.I.S.")
+            if not self._tray_hint_shown:
+                self._tray_hint_shown = True
+                self.tray.notify("Still running. Say \"Hey Jarvis\" or use the tray icon.", "J.A.R.V.I.S.")
         else:
             self.quit()
 
@@ -804,9 +909,22 @@ class JarvisApp:
         return "ok"
 
 
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def autostart_enabled() -> bool:
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            winreg.QueryValueEx(key, APP_NAME)
+            return True
+    except OSError:
+        return False
+
+
 def set_autostart(enabled: bool):
-    key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
+    if enabled == autostart_enabled():
+        return
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
         if enabled:
             if FROZEN:
                 cmd = f'"{sys.executable}" --background'

@@ -22,6 +22,7 @@ MODELS_DIR = DATA_DIR / "models"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 SESSION_FILE = DATA_DIR / "session.bin"
 MEMORY_FILE = DATA_DIR / "memory.json"
+REMINDERS_FILE = DATA_DIR / "reminders.json"
 LOG_FILE = DATA_DIR / "jarvis.log"
 SCREENSHOT_DIR = Path.home() / "Pictures" / "Jarvis"
 
@@ -65,6 +66,26 @@ DEFAULTS = {
 }
 
 
+# Settings that only work with certain values. Anything else (e.g. the empty speech model that
+# old versions could save) falls back to the default.
+CHOICES = {
+    "whisper_model": ("base", "small", "medium", "base.en", "small.en", "medium.en"),
+}
+
+
+def _valid(key, value) -> bool:
+    if key not in DEFAULTS or (key in CHOICES and value not in CHOICES[key]):
+        return False
+    default = DEFAULTS[key]
+    if isinstance(default, bool) or isinstance(value, bool):
+        return isinstance(default, bool) and isinstance(value, bool)
+    if isinstance(default, (int, float)):
+        return isinstance(value, (int, float))
+    if key in ("model", "ollama_host", "voice", "language", "address_as", "hotkey"):
+        return isinstance(value, str) and bool(value.strip())
+    return isinstance(value, type(default))
+
+
 class Settings:
     """JSON-backed settings, safe to use from several threads.
 
@@ -78,8 +99,8 @@ class Settings:
         if SETTINGS_FILE.exists():
             try:
                 self._user = {k: v for k, v in json.loads(SETTINGS_FILE.read_text("utf-8-sig")).items()
-                              if k in DEFAULTS and v != DEFAULTS[k]}
-            except (OSError, ValueError):
+                              if _valid(k, v) and v != DEFAULTS[k]}
+            except (OSError, ValueError, AttributeError):
                 pass
         if not self._user.get("device_id"):
             self._user["device_id"] = uuid.uuid4().hex
@@ -92,7 +113,7 @@ class Settings:
     def update(self, values: dict):
         with self._lock:
             for k, v in values.items():
-                if k not in DEFAULTS or k == "device_id":
+                if k == "device_id" or not _valid(k, v):
                     continue
                 if v == DEFAULTS[k]:
                     self._user.pop(k, None)
@@ -106,7 +127,9 @@ class Settings:
 
     def save(self):
         with self._lock:
-            SETTINGS_FILE.write_text(json.dumps(self._user, indent=2), "utf-8")
+            tmp = SETTINGS_FILE.with_name(SETTINGS_FILE.name + ".tmp")  # never leave a half-written file
+            tmp.write_text(json.dumps(self._user, indent=2), "utf-8")
+            tmp.replace(SETTINGS_FILE)
 
 
 def device_name() -> str:

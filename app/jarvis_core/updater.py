@@ -36,6 +36,8 @@ def check():
 
 
 def download(info: dict, on_progress) -> str:
+    if not info["digest"].startswith("sha256:"):  # GitHub publishes one for every release file
+        raise RuntimeError("This update has no checksum, so it can't be verified. Please download it from the website.")
     path = os.path.join(tempfile.gettempdir(), f"Jarvis-Setup-{info['version']}.exe")
     sha, done = hashlib.sha256(), 0
     with requests.get(info["url"], stream=True, timeout=30, headers={"User-Agent": "Jarvis"}) as r:
@@ -46,7 +48,7 @@ def download(info: dict, on_progress) -> str:
                 sha.update(chunk)
                 done += len(chunk)
                 on_progress(done, info["size"] or done)
-    if info["digest"].startswith("sha256:") and sha.hexdigest() != info["digest"].split(":", 1)[1]:
+    if sha.hexdigest() != info["digest"].split(":", 1)[1]:
         os.remove(path)
         raise RuntimeError("The downloaded update failed its integrity check, so it was deleted.")
     return path

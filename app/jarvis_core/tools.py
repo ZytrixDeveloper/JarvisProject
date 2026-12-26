@@ -27,13 +27,16 @@ from pathlib import Path
 import psutil
 import requests
 
-from .config import MEMORY_FILE, SCREENSHOT_DIR
+from . import designer, safety
+from .config import MEMORY_FILE, REMINDERS_FILE, SCREENSHOT_DIR
+from .reminders import Reminders, write_json
 
 log = logging.getLogger("jarvis.tools")
 
 NO_WINDOW = 0x08000000
 user32 = ctypes.windll.user32
-HTTP_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Jarvis/0.1"}
+HTTP_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Jarvis/0.3"}
+MAX_RESULT = 3000  # characters of a tool result the AI gets to see
 
 
 class ToolError(Exception):
@@ -191,6 +194,10 @@ def known_folder(name: str) -> Path:
 def resolve_path(raw: str) -> Path:
     """Turn 'desktop/notes.txt', '~/x', '%USERPROFILE%\\y' or 'notes.txt' into a real path."""
     text = os.path.expandvars(os.path.expanduser(raw.strip().strip('"').strip("'")))
+    if not text:
+        raise ToolError("No path was given.")
+    if text.replace("/", "\\").startswith("\\\\"):  # \\server\share: just touching it sends the login to that server
+        raise ToolError("I don't open network addresses. Map it as a drive letter first.")
     path = Path(text)
     if path.is_absolute():
         return path
@@ -200,21 +207,23 @@ def resolve_path(raw: str) -> Path:
     return known_folder("desktop") / path
 
 
-_NEVER_TOUCH = [Path(os.environ.get("SystemRoot", r"C:\Windows")),
-                Path(os.environ.get("ProgramFiles", r"C:\Program Files")),
-                Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")),
-                Path(os.environ.get("ProgramData", r"C:\ProgramData"))]
+def designs_folder() -> Path:
+    return known_folder("documents") / "Jarvis Designs"
+
+
+def _check_writable(path: Path):
+    if safety.is_system_path(path):
+        raise ToolError(f"{path} is a system location, I won't change it.")
 
 
 def _check_safe_target(path: Path):
     p = path.resolve()
-    if len(p.parts) <= 2 or p == Path.home().resolve():
+    home = Path.home().resolve()
+    if len(p.parts) <= 2 or p == home or p == home / "AppData":
         raise ToolError(f"{p} is too important to touch.")
     if any(p == known_folder(k).resolve() for k in _SHELL_FOLDERS):
         raise ToolError(f"{p} is a main user folder, I won't move or delete it.")
-    for root in _NEVER_TOUCH:
-        if p == root or root in p.parents:
-            raise ToolError(f"{p} is a system location, I won't change it.")
+    _check_writable(p)
 
 
 # ---------------------------------------------------------------- app name tables
@@ -233,7 +242,7 @@ PROCESS_NAMES = {
     "spotify": ["spotify"], "discord": ["discord"], "steam": ["steam", "steamwebhelper"],
     "file explorer": ["explorer"], "explorer": ["explorer"], "notepad": ["notepad"],
     "calculator": ["calculatorapp"], "settings": ["systemsettings"], "task manager": ["taskmgr"],
-    "obs": ["obs64"], "whatsapp": ["whatsapp", "whatsapp.root"], "telegram": ["telegram"],
+    "obs": ["obs64"], "obs studio": ["obs64"], "roblox": ["robloxplayerbeta"], "whatsapp": ["whatsapp", "whatsapp.root"], "telegram": ["telegram"],
 }
 
 # Built-in Windows apps by AppID, so they are found whatever language Windows is in.
@@ -266,11 +275,8 @@ CRITICAL_PROCESSES = {
     "shellexperiencehost", "runtimebroker", "audiodg", "ollama", "ollama app", "msedgewebview2",
 }
 
-DANGEROUS_COMMANDS = re.compile(
-    r"format\s+[a-z]:|diskpart|bcdedit|vssadmin\s+delete|cipher\s+/w|reg\s+delete\s+hklm|"
-    r"remove-item\s+['\"]?[a-z]:\\?['\"]?\s|rd\s+/s\s+/q\s+[a-z]:\\?\s*$|del\s+/[sfq].*[a-z]:\\\*",
-    re.I,
-)
+# A browser tab called "Discord" is not the Discord app, and a folder called "Steam" is not Steam.
+NOT_BY_TITLE = {"chrome", "msedge", "firefox", "opera", "opera_gx", "brave", "vivaldi", "explorer"}
 
 WEATHER_CODES = {
     0: "clear sky", 1: "mainly clear", 2: "partly cloudy", 3: "overcast", 45: "fog", 48: "fog",
@@ -296,6 +302,33 @@ def _best_match(query: str, names: list[str]):
     return lowered.index(close[0]) if close else None
 
 
+def _apps_from_shell() -> list[tuple[str, str]]:
+    import comtypes
+    import comtypes.client
+    try:
+        comtypes.CoInitialize()
+    except OSError:
+        pass
+    items = comtypes.client.CreateObject("Shell.Application", dynamic=True).NameSpace("shell:AppsFolder").Items()
+    apps = [(i.Name, i.Path) for i in (items.Item(n) for n in range(items.Count))]
+    if not apps:
+        raise OSError("the app list is empty")
+    return [a for a in apps if a[0] and a[1]]
+
+
+def _apps_from_powershell() -> list[tuple[str, str]]:
+    cmd = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+           "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress")
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", cmd], capture_output=True, encoding="utf-8",
+                             errors="replace", timeout=30, creationflags=NO_WINDOW)
+        data = json.loads(out.stdout or "[]")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    data = [data] if isinstance(data, dict) else data
+    return [(a["Name"], a["AppID"]) for a in data if a.get("Name")]
+
+
 def _jpeg(image, max_side=1280) -> bytes:
     image = image.convert("RGB")
     image.thumbnail((max_side, max_side))
@@ -314,6 +347,8 @@ class Toolbox:
         self.focus.start()
         self.camera = CameraFeed(settings, getattr(ctx, "camera_frame", None))
         self._apps = None
+        self._apps_lock = threading.Lock()
+        self.reminders = Reminders(REMINDERS_FILE, self._reminder_due)
         self._tools = {name: getattr(self, name) for name in dir(self)
                        if getattr(getattr(self, name), "_is_tool", False)}
 
@@ -333,7 +368,10 @@ class Toolbox:
         except Exception as e:  # noqa: BLE001 - any failure is reported back to the model
             log.exception("tool %s failed", name)
             return f"Error: {type(e).__name__}: {e}"
-        return str(result)[:3000]
+        text = str(result)
+        if len(text) > MAX_RESULT:
+            return f"{text[:MAX_RESULT]}\n[Cut off here: this is only the first part of {len(text)} characters. Tell the user.]"
+        return text
 
     def _protected(self, *names: str) -> str | None:
         for keyword in self.settings["protected_apps"]:
@@ -345,15 +383,45 @@ class Toolbox:
     # ------------------------------------------------------------ apps & windows
 
     def _start_apps(self, refresh=False):
-        if self._apps is None or refresh:
-            cmd = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
-                   "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress")
-            out = subprocess.run(["powershell", "-NoProfile", "-Command", cmd], capture_output=True,
-                                 encoding="utf-8", errors="replace", timeout=30, creationflags=NO_WINDOW)
-            data = json.loads(out.stdout or "[]")
-            data = [data] if isinstance(data, dict) else data
-            self._apps = [(a["Name"], a["AppID"]) for a in data if a.get("Name")]
-        return self._apps
+        """[(name, AppID)] of everything in the Start menu. Asks Windows directly (under a second);
+        PowerShell is only the backup because it's slow and some antivirus programs block it."""
+        with self._apps_lock:
+            if self._apps is None or refresh:
+                try:
+                    self._apps = _apps_from_shell()
+                except Exception:  # noqa: BLE001 - COM trouble
+                    log.warning("app list via the shell failed, trying PowerShell", exc_info=True)
+                    self._apps = _apps_from_powershell()
+            return self._apps
+
+    def _installed_app(self, query: str):
+        """(name, AppID) of the installed app that best matches, or None."""
+        apps = self._start_apps()
+        builtin = BUILTIN_APP_IDS.get(query)
+        hit = next((a for a in apps if builtin and builtin in a[1].lower()), None)
+        if hit is None:
+            i = _best_match(query, [a[0] for a in apps])
+            hit = apps[i] if i is not None else None
+        return hit
+
+    def _app_windows(self, query: str, app_name: str = ""):
+        """[(hwnd, title, process)] of the windows that belong to an app. The process decides; the window
+        title only counts for apps whose process has another name (Windows' own Settings, Calculator...)."""
+        known, key, me = PROCESS_NAMES.get(query), re.sub(r"[\s.]+", "", query), os.getpid()
+        rows = [(h, t, p) for h, t, p in ((h, t, _proc_name(pid)) for h, t, pid in visible_windows() if pid != me)
+                if p not in CRITICAL_PROCESSES]
+
+        def same_process(proc):
+            if known:
+                return proc in known
+            return proc == key or (len(key) >= 4 and key in proc) or (len(proc) >= 4 and key.startswith(proc))
+
+        hits = [r for r in rows if same_process(r[2])]
+        if hits or not query:
+            return hits
+        names = [n for n in dict.fromkeys((query, app_name.lower())) if n]
+        return [r for r in rows if r[2] not in NOT_BY_TITLE
+                and any(re.search(rf"(?<!\w){re.escape(n)}(?!\w)", r[1].lower()) for n in names)]
 
     @tool()
     def open_app(self, name: str) -> str:
@@ -368,38 +436,24 @@ class Toolbox:
             os.startfile(SETTINGS_PAGES.get(page, "ms-settings:"))
             return f"Opened {name}."
         q = APP_ALIASES.get(q, q)
-        for refresh in (False, True):
-            apps = self._start_apps(refresh)
-            builtin = BUILTIN_APP_IDS.get(q)
-            hit = next((a for a in apps if builtin and builtin in a[1].lower()), None)
-            if hit is None:
-                i = _best_match(q, [a[0] for a in apps])
-                hit = apps[i] if i is not None else None
-            if hit:
-                app_name, app_id = hit
-                existing = self._find_app_window(q, app_name)
-                if existing:  # don't stack up copies: switch to the one that's open
-                    bring_to_front(existing)
-                    return f"{app_name} was already open, so I brought it to the front."
-                subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"], creationflags=NO_WINDOW)
-                return f"Opened {app_name}."
+        hit = self._installed_app(q)
+        if hit is None and q not in EXE_FALLBACK:  # maybe it was installed a moment ago
+            self._start_apps(refresh=True)
+            hit = self._installed_app(q)
+        if hit:
+            app_name, app_id = hit
+            existing = self._app_windows(q, app_name)
+            if existing and app_id.lower() != "microsoft.windows.explorer":
+                bring_to_front(existing[0][0])  # don't stack up copies: switch to the one that's open
+                return f"{app_name} was already open, so I brought it to the front."
+            subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"], creationflags=NO_WINDOW)
+            return f"Opened {app_name}."
         exe = shutil.which(EXE_FALLBACK.get(q, q)) or shutil.which(q + ".exe")
         if exe:
-            subprocess.Popen([exe], creationflags=NO_WINDOW)
-            return f"Started {exe}."
-        guesses = difflib.get_close_matches(q, [a[0].lower() for a in self._apps], n=3, cutoff=0.4)
+            os.startfile(exe)  # like a double-click: console programs get a visible window
+            return f"Started {name}."
+        guesses = difflib.get_close_matches(q, [a[0].lower() for a in self._start_apps()], n=3, cutoff=0.4)
         raise ToolError(f"No app called '{name}' found." + (f" Similar: {', '.join(guesses)}." if guesses else ""))
-
-    def _find_app_window(self, query: str, app_name: str):
-        targets = PROCESS_NAMES.get(query, [query.replace(" ", "")])
-        me = os.getpid()
-        for hwnd, title, pid in visible_windows():
-            proc = _proc_name(pid)
-            if pid == me or proc in CRITICAL_PROCESSES or proc == "explorer":
-                continue
-            if proc in targets or any(t and t in proc for t in targets) or app_name.lower() in title.lower():
-                return hwnd
-        return None
 
     @tool()
     def close_app(self, name: str) -> str:
@@ -408,31 +462,38 @@ class Toolbox:
         Args:
             name: app or window name, e.g. "chrome", "notepad", "spotify"
         """
-        q = APP_ALIASES.get(name.lower().strip(), name.lower().strip())
-        targets = PROCESS_NAMES.get(q, [q.replace(" ", "")])
-        me = os.getpid()
-        windows, names = [], set()
-        for hwnd, title, pid in visible_windows():
-            proc = _proc_name(pid)
-            if pid == me or proc in CRITICAL_PROCESSES:
-                continue
-            if any(t == proc or t in proc for t in targets) or q in title.lower():
-                windows.append((hwnd, title, proc))
-                names.add(proc)
-        guard = self._protected(q, *names, *(w[1] for w in windows))
+        q = name.lower().strip()
+        q = APP_ALIASES.get(q, q)
+        if not q:
+            raise ToolError("Which app should I close?")
+        installed = self._installed_app(q)  # its name in the language Windows runs in, e.g. "Kalkulačka"
+        windows = self._app_windows(q, installed[0] if installed else "")
+        targets = PROCESS_NAMES.get(q, [re.sub(r"[\s.]+", "", q)])
+        running = {p.info["name"] for p in psutil.process_iter(["name"]) if p.info["name"]
+                   and p.info["name"].lower().removesuffix(".exe") in targets}
+        guard = self._protected(q, *running, *(w[1] for w in windows), *(w[2] for w in windows))
         if guard:
             raise ToolError(f"{guard} is on the protected list, so I will not close it.")
         if windows:
             for hwnd, _, _ in windows:
                 user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
-            return f"Closed {len(windows)} window(s) of {', '.join(sorted(names))}."
-        running = {p.info["name"] for p in psutil.process_iter(["name"])
-                   if p.info["name"] and any(t == p.info["name"].lower().removesuffix(".exe") for t in targets)}
-        if running and not any(n.lower().removesuffix(".exe") in CRITICAL_PROCESSES for n in running):
-            for exe in running:
-                subprocess.run(["taskkill", "/IM", exe], capture_output=True, creationflags=NO_WINDOW)
-            return f"Asked {', '.join(running)} to close."
-        raise ToolError(f"'{name}' doesn't seem to be open.")
+            left, deadline = [w[0] for w in windows], time.time() + 3
+            while left and time.time() < deadline:
+                time.sleep(0.1)
+                left = [h for h in left if user32.IsWindow(h) and user32.IsWindowVisible(h)]
+            if left:
+                raise ToolError(f"I asked {name} to close, but it is still open. It may be asking to save something.")
+            return f"Closed {name} ({len(windows)} window{'s' if len(windows) > 1 else ''})."
+        running = {r for r in running if r.lower().removesuffix(".exe") not in CRITICAL_PROCESSES | {"explorer"}}
+        if running:
+            if not self.ctx.confirm(f"{name} is only running in the background. Force it to quit?"):
+                return "The user cancelled."
+            failed = [exe for exe in running if subprocess.run(["taskkill", "/F", "/IM", exe], capture_output=True,
+                                                               creationflags=NO_WINDOW).returncode]
+            if failed:
+                raise ToolError(f"Windows wouldn't let me close {', '.join(failed)}.")
+            return f"Closed {name}."
+        raise ToolError(f"'{name}' doesn't seem to be open as an app. If it's a browser tab, I can't close just that tab.")
 
     @tool()
     def list_open_windows(self) -> str:
@@ -451,10 +512,14 @@ class Toolbox:
             url: full URL or a site name like "youtube.com" or "netflix"
         """
         u = url.strip()
-        if not re.match(r"^[a-z]+://", u, re.I):
-            if "." not in u and " " not in u:
+        scheme = re.match(r"^([a-z][a-z0-9+.\-]*):(?!\d)", u, re.I)
+        if scheme and scheme.group(1).lower() not in ("http", "https"):  # file:, ms-settings:, C:\... can start programs
+            raise ToolError("I only open normal http and https websites.")
+        if not scheme:
+            local = re.match(r"^(localhost|127\.0\.0\.1)(?=[:/]|$)", u, re.I)
+            if "." not in u and " " not in u and not local:
                 u = f"www.{u}.com"
-            u = "https://" + u
+            u = ("http://" if local else "https://") + u  # programs on this PC rarely have a certificate
         webbrowser.open(u)
         return f"Opened {u}."
 
@@ -504,12 +569,13 @@ class Toolbox:
 
     def memory_facts(self) -> list[str]:
         try:
-            return json.loads(MEMORY_FILE.read_text("utf-8"))
+            facts = json.loads(MEMORY_FILE.read_text("utf-8"))
+            return [str(f) for f in facts] if isinstance(facts, list) else []
         except (OSError, ValueError):
             return []
 
     def _save_memory(self, facts: list[str]):
-        MEMORY_FILE.write_text(json.dumps(facts[-60:], indent=1, ensure_ascii=False), "utf-8")
+        write_json(MEMORY_FILE, facts[-60:])
 
     @tool()
     def remember(self, fact: str) -> str:
@@ -530,6 +596,8 @@ class Toolbox:
         Args:
             about: keyword, e.g. "birthday"
         """
+        if not about.strip():
+            raise ToolError("Say what I should forget.")
         facts = self.memory_facts()
         keep = [f for f in facts if about.lower() not in f.lower()]
         self._save_memory(keep)
@@ -543,11 +611,13 @@ class Toolbox:
             time: e.g. "18:30", "6pm", "7:15 am"
             message: what to remind about
         """
-        m = re.match(r"^\s*(\d{1,2})(?::(\d{2}))?\s*([ap]\.?m\.?)?\s*$", time.lower())
+        m = re.match(r"^\s*(?:at\s+)?(\d{1,2})(?:[:.](\d{2}))?\s*([ap]\.?m\.?)?\s*$", time.lower())
         if not m:
             raise ToolError(f"I couldn't understand the time '{time}'. Use something like 18:30.")
         hour, minute, ampm = int(m.group(1)), int(m.group(2) or 0), m.group(3)
         if ampm:
+            if not 1 <= hour <= 12:
+                raise ToolError(f"'{time}' isn't a valid time.")
             hour = hour % 12 + (12 if ampm.startswith("p") else 0)
         if hour > 23 or minute > 59:
             raise ToolError(f"'{time}' isn't a valid time.")
@@ -555,11 +625,41 @@ class Toolbox:
         when = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
         if when <= now:
             when += dt.timedelta(days=1)
-        t = threading.Timer((when - now).total_seconds(), lambda: self.ctx.announce(
-            f"{self.settings['address_as'].capitalize()}, a reminder: {message}"))
-        t.daemon = True
-        t.start()
+        self.reminders.add(when.timestamp(), message, "reminder")
         return f"Reminder set for {when:%H:%M}{' tomorrow' if when.date() > now.date() else ''}: {message}"
+
+    def _reminder_due(self, item: dict, late: bool):
+        who = self.settings["address_as"].capitalize()
+        if item["kind"] == "timer":
+            text = f"{who}, your {item['text']} is done."
+        else:
+            text = f"{who}, a reminder: {item['text']}"
+        if late:
+            text += f" That was for {dt.datetime.fromtimestamp(item['when']):%H:%M}, while I was offline."
+        self.ctx.announce(text)
+
+    @tool()
+    def list_reminders(self) -> str:
+        """List the reminders and timers that are still waiting."""
+        now, rows = dt.datetime.now(), []
+        for item in self.reminders.all():
+            when = dt.datetime.fromtimestamp(item["when"])
+            rows.append(f"- {when:%H:%M}{'' if when.date() == now.date() else when.strftime(' on %A')}: {item['text']}")
+        return "\n".join(rows) or "There are no reminders or timers."
+
+    @tool()
+    def cancel_reminder(self, about: str) -> str:
+        """Cancel waiting reminders or timers.
+
+        Args:
+            about: a word from the reminder, e.g. "stretch" or "timer"; "all" cancels everything
+        """
+        if not about.strip():
+            raise ToolError("Say which reminder to cancel.")
+        gone = self.reminders.cancel(about)
+        if not gone:
+            raise ToolError(f"There is no reminder or timer about '{about}'.")
+        return f"Cancelled: {', '.join(i['text'] for i in gone)}."
 
     @tool()
     def read_clipboard(self) -> str:
@@ -568,7 +668,7 @@ class Toolbox:
         text = pyperclip.paste()
         if not text.strip():
             raise ToolError("The clipboard is empty or doesn't contain text.")
-        return text[:4000]
+        return text
 
     @tool()
     def play_youtube(self, query: str) -> str:
@@ -579,7 +679,8 @@ class Toolbox:
         """
         search = "https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(query)
         try:
-            html = requests.get(search, headers=HTTP_HEADERS, timeout=8).text
+            # The cookie answers YouTube's EU consent page ("reject"), otherwise no videos are listed.
+            html = requests.get(search, headers={**HTTP_HEADERS, "Cookie": "SOCS=CAI"}, timeout=8).text
             m = re.search(r'"videoId":"([\w-]{11})"', html)
         except requests.RequestException:
             m = None
@@ -737,7 +838,8 @@ class Toolbox:
             level: 0 to 100
         """
         import screen_brightness_control as sbc
-        sbc.set_brightness(max(0, min(100, level)))
+        level = max(0, min(100, level))
+        sbc.set_brightness(level)
         return f"Brightness set to {level}%."
 
     @tool(action=["lock", "sleep", "shutdown", "restart", "cancel"])
@@ -770,14 +872,34 @@ class Toolbox:
             minutes: length in minutes (0.5 = 30 seconds)
             label: what the timer is for, e.g. "pizza"
         """
-        what = label or "timer"
-        t = threading.Timer(minutes * 60, lambda: self.ctx.announce(
-            f"{self.settings['address_as'].capitalize()}, your {what} timer is done."))
-        t.daemon = True
-        t.start()
+        if not 0 < minutes <= 7 * 24 * 60:
+            raise ToolError("A timer needs a length above zero and up to a week.")
+        what = re.sub(r"\s*timer$", "", label.strip(), flags=re.I)
+        self.reminders.add(time.time() + minutes * 60, f"{what} timer".strip(), "timer")
         return f"Timer set for {minutes:g} minute(s)."
 
     # ------------------------------------------------------------ keyboard
+
+    def _target_window(self) -> tuple[str, str]:
+        """(process, title) of the window that gets the keys."""
+        self.focus.restore()
+        hwnd = user32.GetForegroundWindow()
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        buf = ctypes.create_unicode_buffer(300)
+        user32.GetWindowTextW(hwnd, buf, 300)
+        cls = ctypes.create_unicode_buffer(64)
+        user32.GetClassNameW(hwnd, cls, 64)
+        proc = _proc_name(pid.value)
+        return ("run dialog" if proc == "explorer" and cls.value == "#32770" else proc), buf.value
+
+    def _check_typing_target(self, question: str):
+        """Typing into a terminal, the Start menu or the Run box can start programs, so ask first."""
+        proc, _ = self._target_window()
+        if proc in safety.COMMAND_WINDOWS or proc == "run dialog":
+            if not self.ctx.confirm(question):
+                raise ToolError("The user cancelled.")
+            self.focus.restore()
 
     @tool()
     def type_text(self, text: str) -> str:
@@ -788,7 +910,7 @@ class Toolbox:
         """
         import pyautogui
         import pyperclip
-        self.focus.restore()
+        self._check_typing_target(f"Type this into a command window?\n{text}")
         try:
             old = pyperclip.paste()
         except pyperclip.PyperclipException:
@@ -796,7 +918,7 @@ class Toolbox:
         pyperclip.copy(text)
         pyautogui.hotkey("ctrl", "v")
         time.sleep(0.3)
-        if old is not None:
+        if old:
             pyperclip.copy(old)
         return f"Typed {len(text)} characters."
 
@@ -810,7 +932,21 @@ class Toolbox:
         import pyautogui
         names = {"win": "winleft", "windows": "winleft", "control": "ctrl", "escape": "esc", "return": "enter"}
         combo = [names.get(k.strip().lower(), k.strip().lower()) for k in keys.split("+") if k.strip()]
-        self.focus.restore()
+        unknown = [k for k in combo if k not in pyautogui.KEYBOARD_KEYS]
+        if unknown or not combo:
+            raise ToolError(f"I don't know the key '{' '.join(unknown) or keys}'.")
+        pressed = set(combo)
+        proc, title = self._target_window()
+        if {"alt", "f4"} <= pressed or ("ctrl" in pressed and pressed & {"w", "q", "f4"}):
+            guard = self._protected(proc, title)
+            if guard:
+                raise ToolError(f"{guard} is on the protected list, so I will not close it.")
+        if pressed & {"winleft", "winright"} and pressed & {"r", "x"}:
+            if not self.ctx.confirm(f"Press {keys}? It opens a Windows menu that can run commands."):
+                return "The user cancelled."
+            self.focus.restore()
+        elif "enter" in pressed:
+            self._check_typing_target("Press Enter in a command window?")
         pyautogui.hotkey(*combo)
         return f"Pressed {keys}."
 
@@ -852,6 +988,8 @@ class Toolbox:
         p = resolve_path(path)
         if not p.exists():
             raise ToolError(f"{p} does not exist.")
+        if p.is_file() and safety.runs_code(p) and not self.ctx.confirm(f"Run {p.name}? It is a program, not a document.\n{p}"):
+            return "The user cancelled."
         os.startfile(p)
         return f"Opened {p}."
 
@@ -865,7 +1003,16 @@ class Toolbox:
         p = resolve_path(path)
         if not p.is_file():
             raise ToolError(f"{p} is not a file.")
-        return p.read_text("utf-8", errors="replace")[:4000]
+        with p.open("rb") as f:
+            data = f.read(2_000_000)
+        if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            return data.decode("utf-16", errors="replace")
+        if b"\0" in data[:4000] or data[:5] == b"%PDF-":
+            raise ToolError(f"{p.name} isn't a plain text file, so I can't read it. I can open it for you instead.")
+        try:
+            return data.decode("utf-8-sig")
+        except UnicodeDecodeError:  # older Windows files; cp1250 covers Slovak and Czech
+            return data.decode("cp1250", errors="replace")
 
     @tool()
     def write_file(self, path: str, content: str) -> str:
@@ -876,6 +1023,12 @@ class Toolbox:
             content: the text to put in the file
         """
         p = resolve_path(path)
+        _check_writable(p)
+        if p.is_dir():
+            raise ToolError(f"{p} is a folder.")
+        if (safety.runs_code(p) or safety.in_startup(p)) and not self.ctx.confirm(
+                f"Create {p.name}? Files like this can run as a program.\n{p}\n\n{content[:600]}"):
+            return "The user cancelled."
         if p.exists() and not self.ctx.confirm(f"Overwrite the existing file {p.name}?"):
             return "The user cancelled."
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -890,6 +1043,7 @@ class Toolbox:
             path: e.g. "school projects" or "documents/invoices"
         """
         p = resolve_path(path)
+        _check_writable(p)
         p.mkdir(parents=True, exist_ok=True)
         return f"Created folder {p}."
 
@@ -899,14 +1053,23 @@ class Toolbox:
 
         Args:
             source: what to move
-            destination: new folder or new full path
+            destination: new folder, new full path, or just a new name to rename it in place
         """
         src, dst = resolve_path(source), resolve_path(destination)
+        bare = destination.strip().strip("\"'")
+        if len(Path(bare).parts) == 1 and bare.lower() not in _SHELL_FOLDERS and not dst.is_dir():
+            dst = src.with_name(bare)  # "rename notes.txt to ideas.txt" stays in the same folder
         if not src.exists():
             raise ToolError(f"{src} does not exist.")
         _check_safe_target(src)
-        if not self.ctx.confirm(f"Move {src.name} to {dst}?"):
+        _check_writable(dst)
+        final = dst / src.name if dst.is_dir() else dst
+        if final.exists() and final.resolve() != src.resolve():
+            raise ToolError(f"{final} already exists, so I didn't move anything.")
+        program = " It can run as a program." if safety.runs_code(final) or safety.in_startup(final) else ""
+        if not self.ctx.confirm(f"Move {src.name} to {final}?{program}"):
             return "The user cancelled."
+        final.parent.mkdir(parents=True, exist_ok=True)
         moved = shutil.move(str(src), str(dst))
         return f"Moved to {moved}."
 
@@ -935,7 +1098,7 @@ class Toolbox:
             command: the PowerShell command
             as_admin: true only if the command needs administrator rights (Windows will show its UAC prompt)
         """
-        if DANGEROUS_COMMANDS.search(command):
+        if safety.is_dangerous(command):
             raise ToolError("That command could damage the system, so it's blocked.")
         if not self.ctx.confirm(f"Run this command{' as administrator' if as_admin else ''}?\n{command}"):
             return "The user cancelled."
@@ -991,18 +1154,14 @@ class Toolbox:
 
     @tool()
     def design_3d(self, project: str) -> str:
-        """Design a 3D model plus a step-by-step build plan for a physical object or project
-        (car, house, robot, drone, desk, rocket...) and open it in the 3D Lab, where the user can move the parts.
+        """Design a detailed 3D model plus a step-by-step build plan for a physical object or project
+        (car, house, robot, drone, desk, rocket...) and open it in the 3D Lab, where the user can edit the parts.
 
         Args:
-            project: what to design, including any details the user gave
+            project: what to design, including every detail the user gave (size, colour, style)
         """
         design = self.ctx.design(project)
-        folder = known_folder("documents") / "Jarvis Designs"
-        folder.mkdir(parents=True, exist_ok=True)
-        slug = re.sub(r"[^\w\- ]", "", design["title"]).strip().replace(" ", "_")[:40] or "design"
-        path = folder / f"{slug}_{dt.datetime.now():%Y%m%d_%H%M%S}.json"
-        path.write_text(json.dumps(design, indent=1, ensure_ascii=False), "utf-8")
+        path = designer.save_design(design, designs_folder())
         self.ctx.open_lab(design)
         return (f"Opened '{design['title']}' in the 3D Lab: {len(design['parts'])} parts, "
                 f"{len(design['steps'])} build steps. Saved to {path}.")
@@ -1117,6 +1276,8 @@ class CameraFeed:
         return self._thread is not None and self._thread.is_alive()
 
     def start(self):
+        if self._stop.is_set() and self._thread:  # still shutting down (e.g. switching cameras)
+            self._thread.join(timeout=5)
         if not self.running:
             self._stop.clear()
             self._thread = threading.Thread(target=self._run, name="camera", daemon=True)
@@ -1140,12 +1301,18 @@ class CameraFeed:
                 return
             cam.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
             cam.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-            last = 0.0
+            last, failures = 0.0, 0
             while not self._stop.is_set():
                 ok, frame = cam.read()
                 if not ok:
+                    failures += 1
+                    if failures > 60:  # unplugged or taken by another app
+                        if self.on_frame:
+                            self.on_frame(None)
+                        return
                     time.sleep(0.05)
                     continue
+                failures = 0
                 with self._lock:
                     self._latest = frame
                 if self.on_frame and time.time() - last > 0.12:  # ~8 fps preview
@@ -1168,7 +1335,7 @@ _live_cache = {}
 def live_video_id(channel_id: str):
     """Video ID of a YouTube channel's current live stream (cached 20 min), or None."""
     hit = _live_cache.get(channel_id)
-    if hit and time.time() - hit[0] < 1200:
+    if hit and time.time() - hit[0] < (1200 if hit[1] else 60):  # "not live" is checked again soon
         return hit[1]
     try:
         # SOCS=CAI is YouTube's "rejected non-essential cookies" answer; without it EU users get a consent page.
@@ -1230,7 +1397,21 @@ def fetch_news(topic: str = "", count: int = 8) -> list[dict]:
 
 # ---------------------------------------------------------------- live stats for the HUD
 
-psutil.cpu_percent(interval=None)  # first call always returns 0, prime it
+_cpu = {"t": 0.0, "value": 0.0}
+_cpu_lock = threading.Lock()
+
+
+def _cpu_percent() -> float:
+    """CPU load since the last measurement. Asking twice in a row gives 0% on Windows, so the HUD's
+    and the AI's questions share one value that is at most a second old."""
+    with _cpu_lock:
+        if time.time() - _cpu["t"] > 1:
+            fresh = time.time() - _cpu["t"] > 10  # nothing recent to compare with: measure now
+            _cpu["value"] = psutil.cpu_percent(interval=0.3 if fresh else None)
+            _cpu["t"] = time.time()
+        return _cpu["value"]
+
+
 _gpu_cache = {"t": 0.0, "value": (None, None)}
 
 
@@ -1254,7 +1435,7 @@ def stats() -> dict:
     up = int(time.time() - psutil.boot_time())
     gpu, vram = _gpu()
     return {
-        "cpu": round(psutil.cpu_percent(interval=None)),
+        "cpu": round(_cpu_percent()),
         "ram": round(vm.percent),
         "ram_total": round(vm.total / 1024 ** 3),
         "disk": round(psutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\").percent),

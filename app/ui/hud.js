@@ -4,6 +4,9 @@
   let api = null;
   let user = null;
   let accountRequired = false;
+  let muted = false;
+  let settings = {};
+  let laterVersion = "";  // the update the user already said "later" to
 
   const STATE_LABEL = {
     idle: "STANDBY", listening: "LISTENING", transcribing: "PROCESSING", thinking: "THINKING",
@@ -19,7 +22,7 @@
     move_file: "Move", delete_file: "Delete", run_command: "Command",
     look_at_screen: "Screen scan", look_through_camera: "Camera scan", take_screenshot: "Screenshot",
     get_news: "News Hub", read_clipboard: "Clipboard", remember: "Memory", forget: "Memory",
-    set_reminder: "Reminder", design_3d: "3D Lab", build_project: "Code builder",
+    set_reminder: "Reminder", design_3d: "3D Lab", list_reminders: "Reminders", cancel_reminder: "Reminders", build_project: "Code builder",
     now_playing: "Now playing", call_status: "Calls",
   };
 
@@ -29,13 +32,13 @@
   const R = { state: "boot", level: 0, target: 0, t: 0, speech: null, micHistory: new Array(64).fill(0) };
 
   function resize() {
+    // clientWidth, not getBoundingClientRect: the start-up zoom animation would give a size that's too small
     const dpr = window.devicePixelRatio || 1;
-    const rect = canvas.getBoundingClientRect();
-    canvas.width = rect.width * dpr;
-    canvas.height = rect.height * dpr;
+    canvas.width = Math.round(canvas.clientWidth * dpr);
+    canvas.height = Math.round(canvas.clientHeight * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
-  window.addEventListener("resize", resize);
+  new ResizeObserver(resize).observe(canvas);
 
   function color(alpha) {
     const c = R.state === "confirm" ? "255,181,71" : R.state === "scanning" ? "61,255,168" : "41,211,255";
@@ -149,17 +152,17 @@
   }
 
   /* ------------------------------------------------------------------ helpers */
-  function toast(text) {
+  function toast(text, ms = 3200) {
     const t = $("toast");
     t.textContent = text;
     t.classList.add("show");
     clearTimeout(toast._t);
-    toast._t = setTimeout(() => t.classList.remove("show"), 3200);
+    toast._t = setTimeout(() => t.classList.remove("show"), ms);
   }
 
   function setState(state) {
     R.state = state;
-    document.body.className = state;
+    document.body.className = state + (muted ? " muted" : "");
     $("reactorLabel").textContent = STATE_LABEL[state] || state.toUpperCase();
     const chip = $("statusChip");
     chip.classList.toggle("warn", state === "confirm");
@@ -218,21 +221,26 @@
       R.micHistory.shift();
     },
     heard({ text }) {
+      const reply = $("reply");
+      clearInterval(reply._typing);
+      reply._streaming = false;
       $("heard").textContent = text;
-      $("reply").textContent = "";
+      reply.textContent = "";
     },
     reply_delta({ text }) {
       const el = $("reply");
       if (!el._streaming) { clearInterval(el._typing); el.textContent = ""; el._streaming = true; }
       el.textContent += text;
     },
-    reply({ text }) {
+    reply({ text, announce }) {
       const el = $("reply");
+      if (announce && el._streaming) { toast(text, 8000); return; }  // a reminder must not replace a reply in progress
       if (el._streaming) { el.textContent = text; el._streaming = false; } else typeOut(el, text);
     },
     camera_frame({ img, error }) {
       const feed = $("feed");
       if (error) { toast(error); setLiveCam(false); return; }
+      if (!liveCam) return;  // a last frame that was still on its way
       let image = feed.querySelector("img.cam");
       if (!image) { feed.innerHTML = ""; image = new Image(); image.className = "cam"; feed.append(image); }
       image.src = `data:image/jpeg;base64,${img}`;
@@ -241,7 +249,8 @@
     speak({ env }) { R.speech = { env, start: performance.now() }; },
     speak_end() { R.speech = null; },
     notice({ text }) { toast(text); },
-    mic({ on }) { toast(on ? "Microphone on" : "Microphone muted"); },
+    camera_off() { if (liveCam) setLiveCam(false); },
+    mic({ on }) { showMuted(!on); toast(on ? "Microphone on" : "Microphone muted"); },
     tool({ name, args, state, result }) {
       const list = $("activity");
       list.querySelector(".empty")?.remove();
@@ -272,18 +281,14 @@
       $("feedKind").textContent = kind === "camera" ? "CAMERA" : "SCREEN";
       setTimeout(() => feed.classList.remove("scanning"), 4000);
     },
-    confirm({ id, text, timeout }) {
+    confirm({ id, text, timeout, voice }) {
+      $("confirmHint").textContent = voice === false ? "Click a button. I'm not listening while you're in a call." : 'You can also say "yes" or "no".';
       $("confirmText").textContent = text;
       $("confirmOverlay").hidden = false;
       $("confirmOverlay").dataset.id = id;
-      const bar = $("confirmBar");
-      bar.style.transition = "none";
-      bar.style.width = "100%";
-      requestAnimationFrame(() => {
-        bar.style.transition = `width ${timeout}s linear`;
-        bar.style.width = "0%";
-      });
+      countdown(timeout);
     },
+    confirm_timer({ id, timeout }) { if ($("confirmOverlay").dataset.id === id) countdown(timeout); },
     confirm_done({ yes }) {
       $("confirmOverlay").hidden = true;
       toast(yes ? "Confirmed" : "Cancelled");
@@ -302,7 +307,8 @@
       $("updCurrent").textContent = current;
       $("updNotes").textContent = notes || "Improvements and fixes.";
       $("updateChip").hidden = false;
-      $("updateOverlay").hidden = false;
+      $("updateOverlay").dataset.version = version;
+      if (version !== laterVersion) $("updateOverlay").hidden = false;  // checked every 6 h: ask only once
     },
     update_progress({ pct, installing, error }) {
       $("updBarWrap").hidden = false;
@@ -321,8 +327,7 @@
       $("npTitle").textContent = np ? np.title : "Nothing playing";
       $("npArtist").textContent = np ? (np.artist || np.album || "") : "Play music in Spotify, YouTube...";
       $("npApp").textContent = np ? np.app : "";
-      if (np && np.art) $("npArt").style.backgroundImage = `url("${np.art}")`;
-      if (!np) $("npArt").style.backgroundImage = "";
+      $("npArt").style.backgroundImage = np && np.art ? `url("${np.art}")` : "";
       $("npIcon").innerHTML = np && np.playing ? '<path d="M7 5h4v14H7zM13 5h4v14h-4z"/>' : '<path d="m8 5 11 7-11 7Z"/>';
     },
     call(info) {
@@ -354,6 +359,22 @@
     },
   };
 
+  function countdown(seconds) {  // 0 = full bar, not counting yet
+    const bar = $("confirmBar");
+    bar.style.transition = "none";
+    bar.style.width = "100%";
+    if (!seconds) return;
+    void bar.offsetWidth;  // apply the full width first, or the bar would jump to the end
+    bar.style.transition = `width ${seconds}s linear`;
+    bar.style.width = "0%";
+  }
+
+  function showMuted(on) {
+    muted = on;
+    document.body.classList.toggle("muted", on);
+    $("btnMute").textContent = on ? "Unmute microphone" : "Mute microphone";
+  }
+
   function gauge(key, pct, label, hot) {
     const g = document.querySelector(`.gauge[data-key="${key}"]`);
     g.querySelector(".value").style.strokeDashoffset = 201 - (201 * Math.max(0, Math.min(100, pct))) / 100;
@@ -366,7 +387,9 @@
     chip.hidden = !user;
     if (user) chip.textContent = user.name || user.email;
     $("btnSignOut").hidden = !user;
-    $("loginOverlay").hidden = !(accountRequired && !user);
+    const locked = accountRequired && !user;
+    if (locked && $("loginOverlay").hidden) $("linkStatus").textContent = "No account yet? You can create one on the same page.";
+    $("loginOverlay").hidden = !locked;
   }
 
   window.hud = {
@@ -379,16 +402,19 @@
   };
 
   /* ------------------------------------------------------------------ settings drawer */
-  function fillSettings(s, voices) {
+  function fillSettings(s) {
+    settings = s;
     const form = $("settingsForm");
-    const sel = $("voiceSelect");
-    sel.innerHTML = "";
-    for (const [id, label] of voices) sel.append(new Option(label, id));
     for (const [k, v] of Object.entries(s)) {
       const input = form.elements[k];
       if (!input) continue;
       if (input.type === "checkbox") input.checked = !!v;
-      else input.value = Array.isArray(v) ? v.join(", ") : v;
+      else {
+        const value = Array.isArray(v) ? v.join(", ") : String(v);
+        // A value that isn't in the list would be saved as "": add it instead.
+        if (input.tagName === "SELECT" && ![...input.options].some((o) => o.value === value)) input.append(new Option(value, value));
+        input.value = value;
+      }
     }
     $("sensOut").textContent = form.elements.wake_sensitivity.value;
   }
@@ -405,7 +431,10 @@
     liveCam = on;
     $("btnLiveCam").classList.toggle("on", on);
     $("feed").classList.toggle("live", on);
-    if (!on) { $("feed").querySelector("img.cam")?.remove(); $("feedKind").textContent = ""; }
+    if (!on) {
+      $("feedKind").textContent = "";
+      $("feed").replaceChildren(el("span", "", 'No scans yet. Ask "what\'s on my screen?"'));
+    }
     api?.camera_live(on);
   }
 
@@ -418,6 +447,7 @@
   }
 
   function openSettings(open) {
+    if (open && !$("settings").classList.contains("open")) fillSettings(settings);  // forget changes that were never saved
     $("settings").classList.toggle("open", open);
     $("settings").setAttribute("aria-hidden", String(!open));
   }
@@ -457,9 +487,11 @@
     $("btnNews").addEventListener("click", () => api?.refresh_news(""));
     $("btnHub").addEventListener("click", () => api?.open_news_hub());
     $("btnUpdate").addEventListener("click", () => { $("btnUpdate").disabled = true; api?.install_update(); });
-    $("btnUpdLater").addEventListener("click", () => { $("updateOverlay").hidden = true; });
+    $("btnUpdLater").addEventListener("click", () => { laterVersion = $("updateOverlay").dataset.version; $("updateOverlay").hidden = true; });
     $("updateChip").addEventListener("click", () => { $("updateOverlay").hidden = false; });
-    $("btnCheckUpdates").addEventListener("click", () => { api?.check_updates(); toast("Checking for updates..."); });
+    $("btnMute").addEventListener("click", () => api?.set_mic(muted));
+    $("btnMic").addEventListener("contextmenu", (e) => { e.preventDefault(); api?.set_mic(muted); });
+    $("btnCheckUpdates").addEventListener("click", () => { laterVersion = ""; api?.check_updates(); toast("Checking for updates..."); });
     $("btnLiveCam").addEventListener("click", () => setLiveCam(!liveCam));
     document.querySelectorAll("[data-media]").forEach((b) => b.addEventListener("click", () => api?.media(b.dataset.media)));
     $("btnLab").addEventListener("click", () => { api?.open_lab(); openSettings(false); });
@@ -471,7 +503,13 @@
       const res = await api.uninstall($("unModels").checked);
       if (res !== "ok") { $("unStatus").textContent = res; $("btnUnYes").disabled = false; }
     });
-    $("btnNewChat").addEventListener("click", () => { api?.new_conversation(); toast("Started a new conversation"); });
+    $("btnNewChat").addEventListener("click", () => { 
+      api?.new_conversation();
+      clearInterval($("reply")._typing);
+      $("heard").textContent = $("reply").textContent = "";
+      openSettings(false);
+      toast("Started a new conversation");
+    });
     $("btnDataFolder").addEventListener("click", () => api?.open_data_folder());
     $("btnSignOut").addEventListener("click", () => { api?.sign_out(); openSettings(false); });
     $("btnQuit").addEventListener("click", () => api?.quit());
@@ -486,13 +524,15 @@
         values[input.name] = input.type === "checkbox" ? input.checked
           : input.type === "range" ? parseFloat(input.value) : input.value;
       }
-      await api.save_settings(values);
-      toast("Settings saved");
+      const res = await api.save_settings(values);
+      fillSettings(res.settings);
       openSettings(false);
+      toast(res.warning || "Settings saved", res.warning ? 9000 : 3200);
     });
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         openSettings(false);
+        $("updateOverlay").hidden = $("uninstallOverlay").hidden = true;
         api?.stop_speaking();
       }
     });
@@ -512,9 +552,12 @@
     accountRequired = info.accountConfigured;
     const langSel = $("langSelect");
     for (const [code, label] of info.languages) langSel.append(new Option(label, code));
-    fillSettings(info.settings, info.voices);
+    for (const [id, label] of info.voices) $("voiceSelect").append(new Option(label, id));
+    fillSettings(info.settings);
+    showMuted(info.micOn === false);
+    renderAccount();
     fillCameras(info.settings.camera_index);
-    $("hotkeyNote").textContent = `Push-to-talk hotkey: ${info.hotkey.toUpperCase()}. Esc stops Jarvis talking.`;
+    $("hotkeyNote").textContent = `Push-to-talk hotkey: ${info.hotkey.toUpperCase()}. Esc stops Jarvis. Right-click the microphone to mute it.`;
     $("btnMic").title = `Listen now (${info.hotkey.toUpperCase()})`;
   }
 

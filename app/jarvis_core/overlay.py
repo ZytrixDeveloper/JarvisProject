@@ -45,6 +45,9 @@ gdi32.CreateDIBSection.restype = wintypes.HBITMAP
 gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
 gdi32.SelectObject.restype = wintypes.HGDIOBJ
 gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+gdi32.DeleteDC.argtypes = [wintypes.HDC]
+user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+user32.DestroyWindow.argtypes = [wintypes.HWND]
 user32.UpdateLayeredWindow.argtypes = [wintypes.HWND, wintypes.HDC, ctypes.c_void_p, ctypes.c_void_p, wintypes.HDC,
                                        ctypes.c_void_p, wintypes.COLORREF, ctypes.c_void_p, wintypes.DWORD]
 user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
@@ -263,6 +266,13 @@ class Layered:
         user32.UpdateLayeredWindow(self.hwnd, self.screen_dc, ctypes.byref(dst), ctypes.byref(size),
                                    self.dc, ctypes.byref(src), 0, ctypes.byref(blend), ULW_ALPHA)
 
+    def destroy(self):
+        user32.DestroyWindow(self.hwnd)
+        gdi32.DeleteDC(self.dc)
+        if self.bmp:
+            gdi32.DeleteObject(self.bmp)
+        user32.ReleaseDC(None, self.screen_dc)
+
     def show(self, on: bool):
         if on != self.visible:
             user32.ShowWindow(self.hwnd, 4 if on else 0)  # SW_SHOWNOACTIVATE / SW_HIDE
@@ -326,7 +336,8 @@ class Overlay:
             user32.RegisterClassW(ctypes.byref(WNDCLASS(lpfnWndProc=self._proc, hInstance=hinst,
                                                         lpszClassName="JarvisLayer")))
             click_through = EX_LAYERED | EX_TRANSPARENT | EX_TOPMOST | EX_TOOL | EX_NOACTIVATE
-            self.borders = [Layered("JarvisLayer", x, y, w, h, click_through) for x, y, w, h in monitors()]
+            self._screens = monitors()
+            self.borders = [Layered("JarvisLayer", x, y, w, h, click_through) for x, y, w, h in self._screens]
             frames = {key: [_premultiplied_bgra(render_orb(a * 2.5, col, bright)) for a in range(48)]
                       for key, col, bright in (("idle", CYAN, False), ("busy", CYAN, True), ("confirm", AMBER, True))}
             self.orb = Layered("JarvisLayer", 0, 0, ORB, ORB, EX_LAYERED | EX_TOPMOST | EX_TOOL | EX_NOACTIVATE)
@@ -347,16 +358,21 @@ class Overlay:
             while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
                 user32.TranslateMessage(ctypes.byref(msg))
                 user32.DispatchMessageW(ctypes.byref(msg))
-            try:
-                while True:
-                    cmd, text = self._q.get_nowait()
-                    if cmd == "show" and (text != caption or not border_on):
-                        caption = text
-                        for b_ in self.borders:
-                            b_.set_image(_premultiplied_bgra(render_border(b_.w, b_.h, caption)))
-                    border_on = cmd == "show"
-            except queue.Empty:
-                pass
+            latest = None
+            while not self._q.empty():  # drawing takes a moment on 4K screens: only the newest one counts
+                latest = self._q.get_nowait()
+            if latest:
+                try:
+                    if latest[0] == "show":
+                        moved = self._match_monitors(click_through)
+                        if moved or latest[1] != caption or not border_on:
+                            caption = latest[1]
+                            for b_ in self.borders:
+                                b_.set_image(_premultiplied_bgra(render_border(b_.w, b_.h, caption)))
+                    border_on = latest[0] == "show"
+                except Exception:  # noqa: BLE001 - cosmetic
+                    log.exception("overlay drawing failed")
+                    border_on = False
             t = time.time() - start
             # Game mode: while a game / fullscreen app is in front, draw nothing on top of it.
             gaming = (self.settings is None or self.settings["game_mode"]) and fullscreen_app_active()
@@ -372,6 +388,20 @@ class Overlay:
             busy = border_on or self.state in ("thinking", "transcribing", "scanning", "listening", "speaking")
             phase += 2.2 if busy else 0.45
             time.sleep(1 / 30 if (glow or self.orb.visible) else 0.1)  # idle: barely any CPU
+
+    def _match_monitors(self, ex_style) -> bool:
+        """Rebuild the glowing borders when a monitor was plugged in, removed or changed resolution."""
+        screens = monitors()
+        if screens == self._screens:
+            return False
+        for b_ in self.borders:
+            b_.destroy()
+        self._screens = screens
+        self.borders = [Layered("JarvisLayer", x, y, w, h, ex_style) for x, y, w, h in screens]
+        if not any(x <= self.home[0] + ORB / 2 < x + w and y <= self.home[1] + ORB / 2 < y + h for x, y, w, h in screens):
+            l, t, r, b = active_work_area()
+            self.home = [r - ORB - 24, b - ORB - 24]
+        return True
 
     def _animate_orb(self, frames, working, phase):
         want = (self.settings is None or self.settings["show_orb"]) and (working or not self.hud_visible())

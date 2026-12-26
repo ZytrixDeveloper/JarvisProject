@@ -75,9 +75,10 @@ class MediaWatcher:
                 log.debug("media read failed", exc_info=True)
                 info = None
             key = (info["app"], info["title"], info["artist"], info["playing"]) if info else None
-            if key != last_key or (info and time.time() - last_emit > 10):  # resync the progress bar
+            new_cover = bool(info and info["art"] and self.current and not self.current.get("art"))
+            if key != last_key or new_cover or (info and time.time() - last_emit > 10):  # resync the progress bar
                 if info and last_key and key[:3] == last_key[:3] and self.current:
-                    info["art"] = self.current.get("art")  # same song: don't resend the cover
+                    info["art"] = info["art"] or self.current.get("art")  # same song, same cover
                 self.current = info
                 self.on_change(info)
                 last_key, last_emit = key, time.time()
@@ -106,7 +107,7 @@ class MediaWatcher:
             if 0 < age < 3600:
                 info["position"] = min(info["duration"] or 1e9, info["position"] + age)
         same_song = last_key and last_key[:3] == (info["app"], info["title"], info["artist"])
-        if props.thumbnail and not same_song:
+        if props.thumbnail and not (same_song and (self.current or {}).get("art")):  # covers often arrive late
             info["art"] = await _read_thumbnail(props.thumbnail)
         return info
 

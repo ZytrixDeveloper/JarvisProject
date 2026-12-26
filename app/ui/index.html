@@ -133,7 +133,7 @@
       <button id="btnNo">Cancel</button>
       <button id="btnYes" class="primary">Proceed</button>
     </div>
-    <small>You can also say "yes" or "no".</small>
+    <small id="confirmHint">You can also say "yes" or "no".</small>
   </div>
 </div>
 
@@ -208,14 +208,18 @@
         <option value="qwen3-vl:8b-instruct">Quality: qwen3-vl 8B (6.2 GB, needs a free GPU)</option>
       </select></label>
       <label>Speech model<select name="whisper_model">
-        <option value="base.en">base.en (fastest)</option>
-        <option value="small.en">small.en (balanced)</option>
-        <option value="medium.en">medium.en (most accurate, slow)</option>
+        <option value="base">Fastest: base</option>
+        <option value="small">Balanced: small (recommended)</option>
+        <option value="medium">Most accurate: medium (slow)</option>
+        <option value="base.en">English only, fastest: base.en</option>
+        <option value="small.en">English only, balanced: small.en</option>
+        <option value="medium.en">English only, most accurate: medium.en</option>
       </select></label>
-      <p class="note">Model changes apply after restarting Jarvis.</p>
+      <p class="note">A new AI model is downloaded right away. A new speech model is used after restarting Jarvis.</p>
     </details>
     <div class="drawer-actions">
       <button type="submit" class="primary">Save</button>
+      <button type="button" id="btnMute">Mute microphone</button>
       <button type="button" id="btnNewChat">New conversation</button>
       <button type="button" id="btnLab">Open 3D Lab</button>
       <button type="button" id="btnCheckUpdates">Check for updates</button>

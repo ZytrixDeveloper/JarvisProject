@@ -1,6 +1,6 @@
 # J.A.R.V.I.S. — personal AI assistant for Windows
 
-A voice-controlled assistant inspired by Iron Man's Jarvis. Say **"Hey Jarvis"** and it opens apps, manages files, plays music, reads the news, looks at your screen or webcam and answers questions — powered by an AI model that runs **on your own PC** through [Ollama](https://ollama.com).
+A voice-controlled assistant inspired by Iron Man's Jarvis. Say **"Hey Jarvis"** and it opens apps, manages files, plays music, reads the news, looks at your screen or webcam and answers questions — powered by an AI model that runs **on your own PC** through [Ollama](https://ollama.com). Some extras use the internet: the neural voice (reply text goes to Microsoft's speech service), news, weather, web search, approximate location and the account login.
 
 - **Website:** https://zytrixdeveloper.github.io/JarvisProject/
 - **Download:** [latest Jarvis-Setup.exe](https://github.com/ZytrixDeveloper/JarvisProject/releases/latest)
@@ -14,14 +14,14 @@ A voice-controlled assistant inspired by Iron Man's Jarvis. Say **"Hey Jarvis"**
 | PC control | open/close apps (works with any Windows language), windows list, websites, Google, YouTube, volume, media keys, brightness, lock/sleep/shutdown, timers, typing and shortcuts, files (find/open/read/write/move/delete to Recycle Bin), PowerShell |
 | Info | live news (Google News / BBC), web search (DuckDuckGo), weather (Open-Meteo / wttr.in), system status, clipboard |
 | Vision | "what's on my screen?", "what am I holding?" (webcam) |
-| Safety | asks before risky actions (voice "yes/no" or buttons), protected apps list (WhatsApp by default), blocks destructive commands and system folders |
+| Safety | asks before risky actions and before creating or starting any program file (voice "yes/no" or buttons), protected apps list (WhatsApp by default), blocks destructive commands and system folders |
 | HUD | frameless Iron Man–style window: animated arc reactor, live CPU/RAM/GPU gauges, activity log, news panel, visual feed, settings, tray icon |
 | Account | sign in through the website (email or Google); each PC gets its own session, stored encrypted with Windows DPAPI |
 | Speed | streamed replies spoken sentence by sentence, cache-friendly prompt, model pre-loaded on wake word |
 | Languages | answers in the language you speak with a native neural voice (25+ languages), knows your city/time zone |
 | On-screen | floating draggable arc-reactor orb, glowing border on every monitor while working, game mode (invisible over fullscreen apps) |
 | News Hub | holographic window: headlines by topic, search, and 12 live TV channels |
-| 3D Lab | "design me a ..." -> Three.js model with build plan; move/rotate/resize/explode/save parts |
+| 3D Lab | "design me a ..." -> detailed 3D model with build plan. 13 adjustable ready-made models that work without the AI, or anything else through the AI; edit parts, undo, explode, blueprint, export to GLB (Blender, Roblox), STL (3D print) or PNG |
 | Code builder | "build me a website/game/script ..." -> complete project in Documents\Jarvis Projects |
 | Updates | checks GitHub Releases every 6 h; one-click silent update; full uninstall from Settings |
 
@@ -48,6 +48,15 @@ py -3.12 -m venv .venv
 ```
 
 Requires [Ollama](https://ollama.com/download). On first start Jarvis downloads its model (`qwen3-vl:4b-instruct`, ~3.3 GB), the speech model (~0.5 GB) and the wake-word model.
+
+## Tests
+
+```powershell
+cd app
+.venv\Scripts\python -m unittest discover -s tests -t .
+```
+
+`python tools/ui_preview.py` opens the HUD, News Hub and 3D Lab in a normal browser with a fake backend.
 
 ## Build the installer
 

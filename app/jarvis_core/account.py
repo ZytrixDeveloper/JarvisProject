@@ -51,6 +51,7 @@ class Account:
         self.settings = settings
         self.session = self._load()
         self._server = None
+        self._keeping_alive = False
         self.enabled = True  # False in --test mode: no account lock
         self.location = None  # {"country", "lat", "lon"} rounded to whole degrees (~100 km)
 
@@ -151,6 +152,10 @@ class Account:
     def keep_alive(self):
         """Check in every 5 minutes (powers the website's "online now" counter) and
         refresh the login token every 45 minutes while the app runs."""
+        if self._keeping_alive:
+            return
+        self._keeping_alive = True
+
         def loop():
             refreshed = time.time()
             while True:
@@ -169,6 +174,10 @@ class Account:
     def sign_out(self, remote=True):
         if self.session and remote:
             try:
+                self._refresh()  # an old token would be refused and leave this PC on the account
+            except (AuthError, requests.RequestException):
+                pass
+            try:
                 token = self.session["access_token"]
                 requests.delete(f"{SUPABASE_URL}/rest/v1/devices", headers=self._headers(token),
                                 params={"device_id": f"eq.{self.settings['device_id']}"}, timeout=10)
@@ -180,8 +189,7 @@ class Account:
 
     def start_link(self, on_done):
         """Open the website so the user can link this PC. Calls on_done(user) when finished."""
-        if self._server:
-            self._server.shutdown()
+        self._stop_server()
         state = secrets.token_urlsafe(24)
         account = self
 
@@ -217,10 +225,12 @@ class Account:
                 self._page(200, "Jarvis is online", f"Signed in as {user['email']}. You can close this tab and return to Jarvis.")
                 threading.Thread(target=account._finish_link, args=(on_done, user), daemon=True).start()
 
-        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        port = self._server.server_address[1]
-        threading.Thread(target=self._server.serve_forever, daemon=True).start()
-        threading.Timer(600, self._stop_server).start()
+        server = self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        timeout = threading.Timer(600, self._stop_server, args=(server,))  # only this attempt, not a newer one
+        timeout.daemon = True
+        timeout.start()
         query = urllib.parse.urlencode({"port": port, "state": state, "device_id": self.settings["device_id"],
                                         "device_name": device_name(), "version": APP_VERSION})
         webbrowser.open(f"{WEBSITE_URL}/link.html?{query}")
@@ -228,13 +238,17 @@ class Account:
     def _finish_link(self, on_done, user):
         time.sleep(0.5)
         self._stop_server()
-        self._touch_device()
+        try:
+            self._touch_device()
+        except requests.RequestException:  # the link worked; this check-in is only for the statistics
+            log.warning("first check-in failed", exc_info=True)
         on_done(user)
 
-    def _stop_server(self):
-        if self._server:
+    def _stop_server(self, only=None):
+        if self._server and only in (None, self._server):
             server, self._server = self._server, None
             server.shutdown()
+            server.server_close()
 
 
 CALLBACK_PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>{title}</title>

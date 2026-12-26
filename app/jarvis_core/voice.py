@@ -19,8 +19,44 @@ FRAME = 1280            # 80 ms, the chunk size openWakeWord expects
 END_SILENCE_FRAMES = 11  # ~0.9 s of quiet ends a command
 
 HALLUCINATIONS = {"", "you", "thank you", "thank you.", "thanks for watching!", "thanks for watching.", "bye.", "."}
-YES = re.compile(r"\b(yes|yeah|yep|yup|sure|ok|okay|proceed|go ahead|do it|confirm|affirmative|please do)\b", re.I)
-NO = re.compile(r"\b(no|nope|cancel|stop|don't|do not|abort|negative|wait)\b", re.I)
+# Spoken yes/no per language ("en" always counts too). Checked together with the language you speak.
+YES_WORDS = {
+    "en": "yes yeah yep yup sure ok okay proceed confirm affirmative|go ahead|do it|please do",
+    "sk": "áno ano jasné jasne iste určite súhlasím potvrdzujem hej dobre môžeš|urob to|v poriadku",
+    "cs": "ano jo jasně jasne určitě souhlasím potvrzuji dobře můžeš|udělej to|v pořádku",
+    "de": "ja jawohl klar sicher gerne bestätigt|mach es|mach das|in ordnung",
+    "pl": "tak jasne pewnie oczywiście potwierdzam dobrze|zrób to",
+    "hu": "igen persze rendben mehet", "fr": "oui ouais bien sûr confirme|d'accord|vas-y",
+    "es": "sí si claro vale confirmo adelante|de acuerdo|hazlo", "it": "sì si certo confermo procedi|va bene|fallo",
+    "uk": "так добре звичайно підтверджую", "ru": "да конечно хорошо подтверждаю давай",
+    "pt": "sim claro confirmo pode", "nl": "ja zeker prima|doe maar",
+}
+NO_WORDS = {
+    "en": "no nope not don't dont cancel stop abort negative wait never|do not",
+    "sk": "nie zruš zrušiť stoj počkaj nechcem nerob", "cs": "ne zruš zrušit stop počkej nechci nedělej",
+    "de": "nein nicht abbrechen stopp warte", "pl": "nie anuluj stój czekaj", "hu": "nem mégse állj várj",
+    "fr": "non annule annuler arrête attends pas", "es": "cancela cancelar para espera", "it": "annulla ferma aspetta non",
+    "uk": "ні скасуй стоп зачекай не", "ru": "нет отмена стоп подожди не", "pt": "não nao cancela cancelar pare espera",
+    "nl": "nee niet annuleer stop wacht",
+}
+NO_MEANS_YES = {"sk", "cs", "pl"}  # "no" is a casual "well, yeah" there, so alone it proves nothing
+
+
+def _has(words: str, text: str) -> bool:
+    singles, *phrases = words.split("|")
+    return any(re.search(rf"(?<!\w){re.escape(w)}(?!\w)", text) for w in singles.split() + phrases)
+
+
+def understand_yes_no(text: str, lang: str = "en"):
+    """True, False, or None when it isn't clear. A "no" anywhere wins, to be on the safe side."""
+    text = text.lower().replace("\u2019", "'")
+    no_words = NO_WORDS["en"].split(" ", 1)[1] if lang in NO_MEANS_YES else NO_WORDS["en"]
+    if _has(no_words, text) or _has(NO_WORDS.get(lang, "cancel"), text):
+        return False
+    if _has(YES_WORDS["en"], text) or _has(YES_WORDS.get(lang, "yes"), text):
+        return True
+    return None
+
 
 VOICES = [
     ("en-GB-RyanNeural", "Ryan (British, Jarvis-like)"),
@@ -79,6 +115,7 @@ class Voice:
         self._answer_req = None
         self.on_wake = None          # called when woken (wake word, clap, hotkey): e.g. show the HUD
         self.last_lang = "en"        # language detected in the last spoken command
+        self._mic_error = ""
         self._claps = []             # timestamps of recent clap-like sound spikes
         self._prev_level = 0.0
 
@@ -117,6 +154,12 @@ class Voice:
 
     def trigger(self):
         """Start listening now (mic button / hotkey). Interrupts Jarvis if he is talking."""
+        if self._stream is None:
+            self.emit("notice", {"text": "No microphone is available."})
+            return
+        if not self.mic_on:
+            self.emit("notice", {"text": "The microphone is muted. Turn it back on first."})
+            return
         if self._speaking.is_set():
             self.stop_speaking()
         self._trigger.set()
@@ -126,22 +169,27 @@ class Voice:
 
     def set_mic(self, on: bool):
         self.mic_on = on
+        self._trigger.clear()
         self.emit("mic", {"on": on})
 
     def ask_yes_no(self, timeout: float = 20):
         """Listen for a spoken yes/no. Returns True, False or None (no clear answer)."""
         if not (self.stt_ready and self.mic_on and self._stream):
             return None
-        req = {"done": threading.Event(), "text": None}
+        lang = self.reply_lang()
+        req = {"done": threading.Event(), "text": None, "lang": lang}
         self._answer_req = req
         req["done"].wait(timeout)
         self._answer_req = None
-        text = req["text"] or ""
-        if NO.search(text):
-            return False
-        if YES.search(text):
-            return True
-        return None
+        return understand_yes_no(req["text"] or "", lang)
+
+    def cancel_question(self):
+        """The question was answered with a button: stop listening for a spoken answer."""
+        self._answer_req = None
+
+    def reply_lang(self) -> str:
+        lang = self.settings["language"]
+        return self.last_lang if lang == "auto" else lang
 
     # ------------------------------------------------------------ microphone loop
 
@@ -159,35 +207,67 @@ class Voice:
                 break
 
     def _loop(self):
+        silent_for = 0
         while True:
             try:
                 frame = self._q.get(timeout=1)
+                silent_for = 0
             except queue.Empty:
+                silent_for += 1
+                if silent_for % 5 == 0:  # no sound data at all: the microphone was unplugged or switched
+                    self._reopen_mic()
                 continue
-            if self._speaking.is_set() or not self.mic_on:
-                continue
-            req = self._answer_req
-            if req and not req["done"].is_set():
-                audio = self._record(wait_s=6, max_s=6)
-                req["text"] = self.transcribe(audio) if audio is not None else ""
-                req["done"].set()
-                continue
-            if self._trigger.is_set():
-                self._trigger.clear()
-                self._command()
-                continue
-            if self._wake is None or self._busy.is_set():
-                continue
-            level = _rms(frame)
-            scores = self._wake.predict(frame)
-            threshold = min(0.9, max(0.2, 1.0 - float(self.settings["wake_sensitivity"])))
-            if scores and max(scores.values()) >= threshold:
-                self._wake.reset()
-                self._command()
-            elif self.settings["clap_to_wake"] and self._double_clap(level) and not self._gaming():
-                self._command()
-            else:
-                self._noise = 0.97 * self._noise + 0.03 * min(level, 3000)
+            try:
+                self._on_frame(frame)
+            except Exception:  # noqa: BLE001 - one bad recording must not leave Jarvis deaf
+                log.exception("voice loop error")
+                self._busy.clear()
+                self.emit("state", {"state": "idle"})
+
+    def _reopen_mic(self):
+        try:
+            if self._stream:
+                self._stream.close()
+            if not self._speaking.is_set():  # refresh the device list, but never cut off speech
+                sd._terminate()
+                sd._initialize()
+            self._stream = sd.InputStream(samplerate=RATE, channels=1, dtype="int16",
+                                          blocksize=FRAME, callback=self._on_audio)
+            self._stream.start()
+            if self._mic_error:
+                self.emit("notice", {"text": "The microphone is working again."})
+            self._mic_error = ""
+        except Exception as e:  # noqa: BLE001 - still no microphone, try again in 5 s
+            if not self._mic_error:
+                log.warning("microphone lost: %s", e)
+                self.emit("notice", {"text": "I can't hear you: the microphone is gone."})
+            self._mic_error = str(e) or "gone"
+
+    def _on_frame(self, frame):
+        if self._speaking.is_set() or not self.mic_on:
+            return
+        req = self._answer_req
+        if req and not req["done"].is_set():
+            audio = self._record(wait_s=6, max_s=6)
+            req["text"] = self.transcribe(audio, req["lang"]) if audio is not None else ""
+            req["done"].set()
+            return
+        if self._trigger.is_set():
+            self._trigger.clear()
+            self._command()
+            return
+        if self._wake is None or self._busy.is_set():
+            return
+        level = _rms(frame)
+        scores = self._wake.predict(frame)
+        threshold = min(0.9, max(0.2, 1.0 - float(self.settings["wake_sensitivity"])))
+        if scores and max(scores.values()) >= threshold:
+            self._wake.reset()
+            self._command()
+        elif self.settings["clap_to_wake"] and self._double_clap(level) and not self._gaming():
+            self._command()
+        else:
+            self._noise = 0.97 * self._noise + 0.03 * min(level, 3000)
 
     def _gaming(self) -> bool:
         """Games are loud (gunshots, explosions): no clap wake-ups while one is fullscreen."""
@@ -264,9 +344,9 @@ class Voice:
             if not handed_off:
                 self._busy.clear()
 
-    def transcribe(self, audio: np.ndarray) -> str:
+    def transcribe(self, audio: np.ndarray, lang: str = "") -> str:
         samples = audio.astype(np.float32) / 32768.0
-        lang = self.settings["language"]
+        lang = lang or self.settings["language"]
         english_only = self.settings["whisper_model"].endswith(".en")
         segments, info = self._stt.transcribe(
             samples, language="en" if english_only else (None if lang == "auto" else lang),
@@ -277,10 +357,8 @@ class Voice:
             self.last_lang = info.language
         return text
 
-    def current_voice(self) -> str:
-        lang = self.settings["language"]
-        lang = self.last_lang if lang == "auto" else lang
-        return VOICE_BY_LANG.get(lang, self.settings["voice"])
+    def current_voice(self, lang: str = "") -> str:
+        return VOICE_BY_LANG.get(lang or self.reply_lang(), self.settings["voice"])
 
     def stream(self) -> "SpeechStream":
         """Speak sentences as they arrive: the next sentence is synthesised while one plays."""
@@ -292,13 +370,17 @@ class Voice:
         t = np.linspace(0, 0.09, int(24000 * 0.09), endpoint=False)
         fade = np.minimum(1, np.minimum(t, t[::-1]) * 60)
         tone = np.concatenate([np.sin(2 * np.pi * 880 * t), np.sin(2 * np.pi * 1320 * t)])
-        sd.play((np.tile(fade, 2) * tone * 0.18).astype(np.float32), 24000)
+        try:
+            sd.play((np.tile(fade, 2) * tone * 0.18).astype(np.float32), 24000)
+        except sd.PortAudioError:  # no speakers: listening still works
+            log.warning("no audio output for the chime")
 
     def stop_speaking(self):
         self._stop_speech.set()
         sd.stop()
 
-    def speak(self, text: str):
+    def speak(self, text: str, lang: str = ""):
+        """Say something. lang="en" for Jarvis's own fixed English sentences."""
         text = clean_for_speech(text)
         if not text or not self.settings["voice_enabled"]:
             return
@@ -307,7 +389,7 @@ class Voice:
             self._stop_speech.clear()
             try:
                 try:
-                    pcm, rate = self._neural_voice(text)
+                    pcm, rate = self._neural_voice(text, self.current_voice(lang))
                 except Exception:  # noqa: BLE001 - no internet etc. -> offline Windows voice
                     log.exception("edge-tts failed, using Windows voice")
                     pcm = None
@@ -321,6 +403,8 @@ class Voice:
                 else:
                     self.emit("speak", {"env": [], "dur": round(len(text) / 14, 2)})
                     self._windows_voice(text)
+            except Exception:  # noqa: BLE001 - no speakers etc.: the text is still on screen
+                log.warning("couldn't speak", exc_info=True)
             finally:
                 self.emit("speak_end", {})
                 time.sleep(0.15)
@@ -329,12 +413,12 @@ class Voice:
                     self._wake.reset()
                 self._speaking.clear()
 
-    def _neural_voice(self, text: str):
+    def _neural_voice(self, text: str, voice: str = ""):
         import edge_tts
         import miniaudio
 
         async def fetch():
-            comm = edge_tts.Communicate(text, self.current_voice(), rate=self.settings["voice_rate"])
+            comm = edge_tts.Communicate(text, voice or self.current_voice(), rate=self.settings["voice_rate"])
             data = bytearray()
             async for chunk in comm.stream():
                 if chunk["type"] == "audio":
@@ -370,6 +454,7 @@ class SpeechStream:
 
     def __init__(self, voice: Voice):
         self.v = voice
+        self.voice_name = voice.current_voice()
         self.texts = queue.Queue()
         self.audio = queue.Queue(maxsize=4)
         threading.Thread(target=self._synthesise, daemon=True).start()
@@ -387,7 +472,7 @@ class SpeechStream:
             if self.v._stop_speech.is_set():
                 continue
             try:
-                self.audio.put((text, self.v._neural_voice(text)))
+                self.audio.put((text, self.v._neural_voice(text, self.voice_name)))
             except Exception:  # noqa: BLE001 - offline -> Windows voice
                 log.warning("edge-tts failed, using Windows voice", exc_info=True)
                 self.audio.put((text, None))
@@ -415,6 +500,8 @@ class SpeechStream:
                         while time.time() < end and not v._stop_speech.is_set():
                             time.sleep(0.03)
                         sd.stop()
+                except Exception:  # noqa: BLE001 - no speakers: skip the sound, keep going
+                    log.warning("couldn't play speech", exc_info=True)
                 finally:
                     v._speaking.clear()
         v.emit("speak_end", {})

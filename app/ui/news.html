@@ -113,14 +113,17 @@ const CHANNELS = [["Sky News", "UCoMdktPbSTixAyNGwb-UYkQ"], ["Al Jazeera English
   ["ABC News Live", "UCBi2mrWuNuyYy4gbM6fU18Q"], ["CNA", "UC83jt4dlz1Gjl58fzQrrKZg"],
   ["Euronews", "UCSrZ3UV4jOidv8ppoVuvW9Q"], ["TRT World", "UC7fWeaHhqgM4Ry-RMpM2YYw"],
   ["WION", "UC_gUM8rL-Lrg6O3adPW9K1g"], ["Reuters", "UChqUTb7kYRX8-EiaN3XFrSQ"]];
-let api = null, topic = "";
+let api = null, topic = "", request = 0;  // request: answers to older clicks are ignored
 const $ = (id) => document.getElementById(id);
 
 async function playChannel(i) {
   const [name, id] = CHANNELS[i];
   [...$("channels").children].forEach((b, j) => b.classList.toggle("on", j === i));
   $("ticker").innerHTML = `<span>Tuning in to ${name}...</span>`;
-  const vid = await api.live_video(id);  // the channel's current live stream
+  const mine = ++request;
+  let vid = null;
+  try { vid = await api.live_video(id); } catch (e) { console.error(e); }  // the channel's current live stream
+  if (mine !== request) return;
   if (!vid) {
     $("tvFrame").removeAttribute("src");
     $("ticker").innerHTML = `<span>${name} isn't streaming right now, try another channel</span>`;
@@ -171,11 +174,15 @@ function render(items) {
 
 async function load(t) {
   topic = t || "";
+  const mine = ++request;
   [...$("tabs").children].forEach((b) => b.classList.toggle("on", b.dataset.t === topic));
   showTV(topic === "__tv");
   if (topic === "__tv") return;
   $("grid").innerHTML = '<div class="state"><div class="spin"></div>Scanning news networks...</div>';
-  try { render(await api.load(topic)); } catch (e) { $("grid").innerHTML = '<div class="state">Couldn\'t reach the news networks.</div>'; }
+  try {
+    const items = await api.load(topic);
+    if (mine === request) render(items || []);
+  } catch (e) { if (mine === request) $("grid").innerHTML = '<div class="state">Couldn\'t reach the news networks.</div>'; }
 }
 
 window.newsHub = { show: (t) => load(t) };
