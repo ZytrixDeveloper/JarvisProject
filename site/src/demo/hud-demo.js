@@ -107,7 +107,7 @@
     if (run === 0) { const id = ++run; await reply("Good evening. All systems are online.", id); if (id === run) { emit("speak_end"); emit("state", { state: "idle" }); } }
   }
 
-  const answers = { ready: () => window.READY, list_cameras: () => ["Webcam"], share_targets: () => [], share_screen: () => "Screen sharing works in the installed Jarvis.", save_settings: (v) => ({ settings: Object.assign(window.READY.settings, v), warning: "" }) };
+  const answers = { ready: () => window.READY, list_cameras: () => ["Webcam"], share_targets: () => [{ id: "m1", name: "Whole screen" }], share_screen: () => "Screen sharing works in the installed Jarvis.", save_settings: (v) => ({ settings: Object.assign(window.READY.settings, v), warning: "" }) };
   const actions = {
     send_text: (t) => { say(t); }, confirm_answer: (_, yes) => { answer = yes; },
     stop_speaking: () => { run++; answer = false; window.speechSynthesis?.cancel(); emit("confirm_done", { yes: false }); emit("speak_end"); emit("state", { state: "idle" }); },
